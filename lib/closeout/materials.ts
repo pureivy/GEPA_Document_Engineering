@@ -159,6 +159,24 @@ export function listPhotos(projectId: string): { path: string; width: number; he
   return out;
 }
 
+/**
+ * 스캔 PDF 쪽에서 잘라 낸 사진(lib/closeout/scanPdf.ts cropScanPhotos) — 자료마다 폴더·장수·쪽.
+ * 기업 결과보고서의 설비·포장재·시제품 사진이 여기서 나온다. 수백 장이 될 수 있어 목록에는 자료별로 묶어 싣는다.
+ */
+export function listScanPhotos(projectId: string): { source: string; dir: string; count: number; pages: number[] }[] {
+  const root = join(materialsDir(projectId), "pages");
+  if (!existsSync(root)) return [];
+  const out: { source: string; dir: string; count: number; pages: number[] }[] = [];
+  for (const base of readdirSync(root).sort((a, b) => a.localeCompare(b, "ko"))) {
+    const dir = join(root, base, "photos");
+    if (!existsSync(dir)) continue;
+    const files = readdirSync(dir).filter((f) => /^p\d{3}_\d+\.jpg$/.test(f));
+    if (!files.length) continue;
+    out.push({ source: `${base}.pdf`, dir: `materials/pages/${base}/photos`, count: files.length, pages: [...new Set(files.map((f) => Number(f.slice(1, 4))))].sort((a, b) => a - b) });
+  }
+  return out;
+}
+
 /** 압축 파일 한 개의 최대 크기 — 지급 공문 PDF 수십 건을 묶으면 200MB 안팎이 된다(실사용 2026-10-02) */
 export const ZIP_MAX_BYTES = 400 * 1024 * 1024;
 
@@ -278,6 +296,19 @@ export function writeMaterialsIndex(projectId: string): void {
       "촬영일은 사진 파일(EXIF)에 남은 날짜다 — 세부사업 일정과 맞춰 어느 행사·회차 사진인지 정하고 설명의 날짜로 쓴다. 「촬영일 없음」은 메신저로 주고받아 정보가 지워진 사진이니 그림과 파일 이름으로 판단한다.",
       "",
       ...photos.map((p) => `- \`${p.path}\` (${p.width}×${p.height}px) — 출처: ${p.from} — ${p.taken ? `촬영 ${takenLabel(p.taken)}` : "촬영일 없음"}`),
+      "",
+    );
+  }
+  const scans = listScanPhotos(projectId);
+  if (scans.length) {
+    lines.push(
+      "## 스캔 자료 속 사진",
+      "",
+      "기업 결과보고서·완료보고서 같은 스캔 PDF 의 쪽에서 잘라 낸 사진이다. 파일 이름 `pNNN_k.jpg` 는 N쪽의 k번째 사진이다.",
+      "무엇을 찍었는지는 그 자료의 글(`text/<자료>.md` 의 「## N쪽」 — `[사진1] 설치 완료` 같은 설명)과 사진을 Read 로 열어 확인한다.",
+      "설비 설치·시제품·포장재·디자인 결과물·현장 사진은 그 기업·세부사업의 사진 대지에 쓴다. 신분증·통장·영수증·사업자등록증·서류를 찍은 것은 쓰지 않는다.",
+      "",
+      ...scans.map((x) => `- \`${x.dir}/\` — ${x.source}: ${x.count}장(${x.pages.join("·")}쪽)`),
       "",
     );
   }
