@@ -586,7 +586,10 @@ export function emitTable(ctx: WriterContext, fs: FamilyStyle, b: TableBlock): X
       const t: SideSpec = d.frame === "none" ? "none" : ri === 0 ? side(d.headerTopMm) : ri === headerRows && headerRows > 0 && d.headerBottomMm ? side(d.headerBottomMm) : side(0.12);
       const bt: SideSpec = d.frame === "none" ? "none" : isLast ? side(d.lastBottomMm) : ri + rs === headerRows && d.headerBottomMm ? side(d.headerBottomMm) : side(0.12);
       const custom = c.borders;
-      const fill = c.fill ?? (isHeader ? d.headerFill : isTotal ? d.totalFill : b.role === "evalCriteria" ? "#FFFFFF" : null);
+      // 추진 일정 막대: schedule 표의 칸에 「■」 하나만 적으면 글자 대신 칸을 칠한다(`■ | < | <` 로 합치면 한 막대).
+      // 월 칸에 글을 적던 월별 일정표는 글 길이만큼 행 높이가 들쭉날쭉했다(담당자 2026-11-30)
+      const scheduleBar = b.role === "schedule" && !isHeader && inlineText(c.inlines).trim() === "■";
+      const fill = scheduleBar ? SCHEDULE_BAR_FILL : c.fill ?? (isHeader ? d.headerFill : isTotal ? d.totalFill : b.role === "evalCriteria" ? "#FFFFFF" : null);
       const bf = ctx.reg.borderFill({
         l: custom?.l ? toSide(custom.l) : l,
         r: custom?.r ? toSide(custom.r) : r,
@@ -597,7 +600,7 @@ export function emitTable(ctx: WriterContext, fs: FamilyStyle, b: TableBlock): X
       // text
       const pt = isHeader ? d.headerFontPt : d.fontPt;
       const bold = c.bold ?? isHeader;
-      const text = inlineText(c.inlines);
+      const text = scheduleBar ? "" : inlineText(c.inlines);
       // first (구분) column is always centred (user 2026-09-16); other body cells centre when short, justify when long
       const zeroDash = /^\s*[-–—]\s*$/.test(text) && amountCol[ci];
       const numeric = !!fs.numericRight && !isHeader && ci > 0 && (isAmount(text) || zeroDash);
@@ -610,7 +613,7 @@ export function emitTable(ctx: WriterContext, fs: FamilyStyle, b: TableBlock): X
       const base: CharSpec = { font: fs.tableFont ?? "table", pt, bold };
       // paragraphs: split on '\n' (from br inlines or literal newlines)
       const paras: XmlNode[] = [];
-      const groups = splitInlinesByNewline(c.inlines);
+      const groups = scheduleBar ? [] : splitInlinesByNewline(c.inlines);
       const formula = isTotal ? columnSumFormula(grid, ri, ci, headerRows, text) : null;
       let nestedHeight = 0;
       let lines = 0;
@@ -727,13 +730,53 @@ export function mergeCaptionTables(ctx: WriterContext, nodes: XmlNode[]): XmlNod
     out.push(cap);
   }
   keepLeadInsWithTables(ctx, out);
+  keepHeadingBoxes(ctx, out);
   return out;
+}
+
+/** 제목 상자로 보는 글 길이(글자) — 장 띠 「Ⅱ. 추진 결과」, 절 칩 「1 사업 개요」, 과제 띠 「󰊱 AX 진단·컨설팅으로 …」 */
+const HEADING_BOX_MAX_CHARS = 60;
+/** 제목 상자 뒤에서 함께 묶는 빈 띄움 줄 수 상한 */
+const HEADING_BOX_MAX_SPACERS = 2;
+
+/**
+ * 짧은 제목 상자(한 행짜리 표 — 장 띠·절 칩·과제 띠)는 다음 문단과 함께 둔다.
+ *
+ * 작성기마다 따로 걸다 보니 빠진 곳이 생겼다 — 책자형 업무보고의 절 칩, 정산·결과보고서의 장 띠(참고본 조각을 복제해
+ * 원본 문단 모양을 그대로 씀)는 걸리지 않아 제목 상자만 쪽 끝에 홀로 남을 수 있었다(2026-11-27). 그래서 작성기가 아니라
+ * 빌드 끝에서 모양으로 잡는다. 상자 바로 뒤의 빈 띄움 줄도 함께 묶는다 — 상자 + 빈 줄만 남는 것도 같다.
+ * 다음 내용 문단이 이미 새 쪽에서 시작하면(쪽 나눔) 걸지 않는다 — 표지처럼 일부러 끊은 자리다.
+ */
+function keepHeadingBoxes(ctx: WriterContext, nodes: XmlNode[]): void {
+  const brk = (n: XmlNode) => n.attrs.pageBreak === "1";
+  const blank = (n: XmlNode) => !textOf(n).trim() && !findAll(n, "hp:tbl").length && !findAll(n, "hp:pic").length && !findAll(n, "hp:rect").length;
+  for (let i = 0; i + 1 < nodes.length; i++) {
+    if (!isHeadingBox(nodes[i])) continue;
+    const run = [nodes[i]];
+    let k = i + 1;
+    while (k < nodes.length && run.length <= HEADING_BOX_MAX_SPACERS && blank(nodes[k]) && !brk(nodes[k])) run.push(nodes[k++]);
+    if (k >= nodes.length || brk(nodes[k]) || blank(nodes[k])) continue;
+    for (const p of run) p.attrs.paraPrIDRef = String(ctx.reg.keepWithNext(Number(p.attrs.paraPrIDRef)));
+  }
+}
+
+/** 한 행짜리 표 하나만 든 짧은 문단인가 — 제목 상자(장 띠·절 칩·과제 띠) */
+export function isHeadingBox(p: XmlNode): boolean {
+  const tbls = findAll(p, "hp:tbl");
+  if (tbls.length !== 1 || findAll(p, "hp:pic").length) return false;
+  const rows = Number(tbls[0].attrs.rowCnt ?? findAll(tbls[0], "hp:tr").length);
+  if (rows !== 1) return false;
+  const text = textOf(p).replace(/\s+/g, " ").trim();
+  return text.length > 0 && text.length <= HEADING_BOX_MAX_CHARS;
 }
 
 /** 표를 소개하는 짧은 줄로 보는 길이(글자) — "○ 심사 기준", "- 경상북도 향토뿌리기업", "※ 향토뿌리기업과 중복 지정 4개소" */
 const LEAD_IN_MAX_CHARS = 60;
 /** 표 앞에서 거슬러 올라가며 묶는 문단 수 상한 — 긴 본문까지 표에 묶여 쪽이 통째로 비는 일을 막는다 */
 const LEAD_IN_MAX_PARAS = 4;
+/** 추진 일정 막대 칸 색 — 간략 보고 제목 띠·참고 머리와 같은 남색 계열의 옅은 색 */
+const SCHEDULE_BAR_FILL = "#8EAADB";
+
 /** 제목 줄의 글머리 — 여기까지 올라가면 세트의 머리다(□ ○ ㅇ ◦ ❍ ● ◇, 1. 가. 같은 번호) */
 const HEADING_BULLET = /^[\s ]*(□|■|○|ㅇ|◦|❍|●|◇|\d+\.\s|[가-하]\.\s)/;
 

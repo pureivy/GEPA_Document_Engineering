@@ -54,7 +54,7 @@ export async function exportStageDoc(stageDir: string, doc: DocModel, opts: Buil
     try {
       let r = await renderPages(built.bytes);
       // 한 장짜리 문서에는 쪽번호를 찍지 않는다(담당자 2026-11-18) — 빼고 미리보기를 다시 그린다(꼬리말 자리라 배치는 그대로)
-      if (r.svgs.length === 1) {
+      if (noPageNumber(doc, r.svgs.length)) {
         const dp = dropPageNumber(built.bytes);
         if (dp.removed) {
           built = { ...built, bytes: dp.bytes, sectionXml: stripPageNumberXml(built.sectionXml) };
@@ -91,6 +91,14 @@ export async function exportStageDoc(stageDir: string, doc: DocModel, opts: Buil
   };
   writeFileSync(join(stageDir, "export-report.json"), JSON.stringify(report, null, 2));
   return { report, hwpxPath, bytes };
+}
+
+/**
+ * 쪽번호를 뺄 문서인가 — 한 쪽짜리이거나, 원페이지(간략) 업무보고. 원페이지는 본문이 한 장이고 뒤의 「참고」 쪽은 붙임이라
+ * 쪽이 늘어도 번호를 찍지 않는다(2026-11-30 AX 한 장 계획: 참고 뒷장이 붙자 「- 1 -」이 찍혔다).
+ */
+export function noPageNumber(doc: DocModel, pages: number): boolean {
+  return pages === 1 || (doc.family === "report" && doc.meta.형태 === "간략");
 }
 
 /**

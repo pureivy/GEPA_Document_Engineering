@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseDsl } from "../../lib/docmodel/dsl";
 import { bodyPageCount, onePageWarnings } from "../../lib/hwpx/onePage";
 import { fixableWarnings } from "../../lib/stages/runIntegration";
+import { noPageNumber } from "../../lib/hwpx/export";
 
 /**
  * 원페이지(간략) 업무보고는 본문이 한 쪽이어야 한다 — 뒷장 「참고 N」 쪽은 세지 않는다(담당자 2026-11-18, 장부 P3).
@@ -57,5 +58,17 @@ describe("원페이지 한 장 넘침", () => {
   it("참고 시작 쪽을 못 찾으면 판정하지 않는다(틀린 경고를 내지 않는다)", () => {
     expect(bodyPageCount(doc("간략"), [page1, page2Body, "엉뚱한 쪽"])).toBeNull();
     expect(onePageWarnings(doc("간략"), [page1, page2Body, "엉뚱한 쪽"])).toEqual([]);
+  });
+});
+
+describe("원페이지 쪽번호", () => {
+  // 2026-11-30 AX 한 장 계획: 참고 뒷장이 붙어 두 쪽이 되자 「- 1 -」이 찍혔다 — 한 쪽일 때만 빼고 있었다
+  it("원페이지는 참고 뒷장이 붙어 쪽이 늘어도 쪽번호를 뺀다", () => {
+    expect(noPageNumber(doc("간략"), 2)).toBe(true);
+    expect(noPageNumber(doc("간략"), 1)).toBe(true);
+  });
+  it("다른 문서는 한 쪽일 때만 뺀다", () => {
+    expect(noPageNumber(doc("책자"), 1)).toBe(true);
+    expect(noPageNumber(doc("책자"), 3)).toBe(false);
   });
 });

@@ -55,6 +55,8 @@ export async function applyKeepWithNext(bytes: Uint8Array): Promise<Fixed> {
     let target = -1;
     for (let i = 0; i + 1 < top.length && target < 0; i++) {
       if (!keep(top[i]) || pages[i] < 0 || pages[i + 1] <= pages[i]) continue;
+      // 다음 문단이 일부러 새 쪽을 연 자리(쪽 나눔 — 표지 끝·간지)면 앞 묶음은 원래 그 쪽에서 끝난다
+      if (top[i + 1].attrs.pageBreak === "1") continue;
       // 묶음(keepWithNext 가 이어진 문단들)의 첫 문단까지 거슬러 올라간다 — □ 제목 → (단위) 줄 → 표
       let j = i;
       while (j > 0 && keep(top[j - 1]) && pages[j - 1] === pages[i]) j--;

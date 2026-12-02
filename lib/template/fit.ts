@@ -12,6 +12,8 @@
  *    칸 높이를 줄여 본다. 앞 쪽으로 올라오지 않으면 원래대로 둔다. 일부러 나눈 쪽(쪽 나눔)은 건드리지 않는다.
  *
  * ④ 제목 띄우기: 문서 맨 위 제목 표 바로 밑에 붙은 짧은 줄(부서·날짜)은 위에 간격을 둔다 — 줄 간격을 못 넓혀도 이것만은 한다.
+ * ⑥ 제목 넘기기: 장 띠·과제 띠·□ 제목(과 그 밑 빈 줄)만 쪽 끝에 남고 본문은 다음 쪽에서 시작하면 「다음 문단과 함께」를 걸어
+ *    본문과 같은 쪽으로 넘긴다. 한글이 그래도 남기면 쪽 나눔을 건다. 일부러 나눈 쪽 앞은 건드리지 않는다.
  * ⑤ 여백 채우기: 한 쪽짜리 문서의 아래가 10mm 넘게 비면 본문 문단의 줄 간격을 넓혀 채운다. 쪽 수가 늘면 한 단계씩 물린다.
  *    (담당자 2026-11-18: "문서 전체적으로 줄간격이 좀 더 넓으면 좋겠고, 공간이 여의치 않을 때에는 제목과 전략기획팀 그 부분만이라도")
  *
@@ -68,13 +70,13 @@ function segsOf(xml: string, p: TParagraph): Seg[] {
 }
 
 /** 한글로 다시 저장해 문단마다 줄 정보를 얻는다. 문단 수가 원본과 다르면(한글이 구조를 바꿈) undefined */
-async function measure(bytes: Uint8Array): Promise<{ paras: TParagraph[]; sections: string[]; pages: number } | undefined> {
+async function measure(bytes: Uint8Array): Promise<{ paras: TParagraph[]; sections: string[]; pages: number; tableDims: Record<number, { rows: number; cols: number }> } | undefined> {
   const h = await hangulLayout(bytes, { save: true, timeoutMs: 180_000 });
   if (!h?.saved) return undefined;
   const saved = readTemplate(h.saved);
   const mine = readTemplate(bytes);
   if (saved.paragraphs.length !== mine.paragraphs.length) return undefined;
-  return { paras: saved.paragraphs, sections: saved.sections, pages: h.texts.length };
+  return { paras: saved.paragraphs, sections: saved.sections, pages: h.texts.length, tableDims: saved.tableDims };
 }
 
 /** 끝줄에 몇 글자만 남은 문단 번호 */
@@ -345,6 +347,98 @@ function spaceBefore(bytes: Uint8Array, id: number, gap: number): Uint8Array {
   return repack(doc.entries, doc.sectionNames, sections, header);
 }
 
+/** 제목 줄로 보는 길이(빈칸 빼고) */
+const HEADING_MAX = 40;
+/** 장·절·과제 글머리 — Ⅰ, ①, 󰊱(한글 사설 영역 글머리), □ ■ ◆ ◇ ❖, 1. 가. */
+const HEADING_GLYPH = /^[\s　]*(?:[Ⅰ-Ⅻ]|[①-⑳]|\p{Co}|[□■◆◇❖]|\d{1,2}\.\s|[가-하]\.\s)/u;
+
+export type ParaKind = "heading" | "blank" | "body";
+
+/** 최상위 문단의 종류 — 제목(짧은 글머리 줄·한 행짜리 짧은 표), 빈 줄, 내용 */
+function kindOf(doc: { paras: TParagraph[]; tableDims: Record<number, { rows: number; cols: number }> }, p: TParagraph): ParaKind {
+  if (p.tables.length === 1 && !p.hasObject) {
+    const dims = doc.tableDims[p.tables[0]];
+    const inner = doc.paras.filter((x) => x.parent === p.id).map(paragraphText).join(" ").replace(/\s+/g, " ").trim();
+    return dims?.rows === 1 && inner.length > 0 && inner.length <= 60 ? "heading" : "body";
+  }
+  if (p.tables.length || p.hasObject) return "body";
+  const t = paragraphText(p).trim();
+  if (!t) return "blank";
+  return t.replace(/\s/g, "").length <= HEADING_MAX && HEADING_GLYPH.test(t) ? "heading" : "body";
+}
+
+export interface OrphanInput {
+  id: number;
+  section: number;
+  startPage: number;
+  endPage: number;
+  forced: boolean;
+  kind: ParaKind;
+}
+
+/**
+ * 쪽 끝에 홀로 남은 제목 묶음 — 묶음 첫 문단 번호와 묶음 문단들. 제목(과 그 아래 빈 줄)이 쪽 맨 끝에 있고 다음 내용은
+ * 일부러 끊지 않았는데(쪽 나눔·새 구역 아님) 다음 쪽에서 시작하는 경우. 장 띠 + 과제 띠처럼 제목이 겹쳐 있으면 맨 앞 제목부터 묶는다.
+ * 묶음이 이미 쪽 맨 위에서 시작했으면(한 쪽이 제목뿐) 넘겨도 소용없으니 뺀다.
+ */
+export function orphanHeadings(pos: OrphanInput[]): { first: number; ids: number[] }[] {
+  const out: { first: number; ids: number[] }[] = [];
+  for (let i = 0; i < pos.length; i++) {
+    if (pos[i].kind !== "heading") continue;
+    let j = i + 1;
+    while (j < pos.length && pos[j].kind === "blank" && pos[j].startPage === pos[i].endPage) j++;
+    const next = pos[j];
+    if (!next || next.kind === "heading" || next.forced || next.section !== pos[i].section || next.startPage <= pos[i].endPage) continue;
+    // 위로 올라가며 같은 쪽의 제목·빈 줄을 묶는다
+    let s = i;
+    while (s > 0 && pos[s - 1].endPage === pos[i].startPage && (pos[s - 1].kind === "heading" || pos[s - 1].kind === "blank")) s--;
+    while (s < i && pos[s].kind === "blank") s++;
+    const atTop = s === 0 || pos[s - 1].endPage < pos[s].startPage || pos[s].forced;
+    if (atTop) continue;
+    out.push({ first: pos[s].id, ids: pos.slice(s, j).map((q) => q.id) });
+  }
+  return out;
+}
+
+function orphansOf(m: NonNullable<Awaited<ReturnType<typeof measure>>>): { first: number; ids: number[] }[] {
+  const byId = new Map(m.paras.map((p) => [p.id, p]));
+  return orphanHeadings(pageMap(m).map((q) => ({ ...q, section: byId.get(q.id)!.section, kind: kindOf(m, byId.get(q.id)!) })));
+}
+
+/** 문단들에 「다음 문단과 함께」를 건 문단 모양을 머리에 더해 쓰게 한다(breakAt 문단에는 쪽 나눔도) */
+function keepTogether(bytes: Uint8Array, ids: number[], breakAt?: number): Uint8Array {
+  const doc = readTemplate(bytes);
+  let header = new TextDecoder().decode(doc.entries["Contents/header.xml"]);
+  let nextId = Math.max(-1, ...[...header.matchAll(/<hh:paraPr id="(\d+)"/g)].map((x) => Number(x[1]))) + 1;
+  const made = new Map<string, string>();
+  const added: string[] = [];
+  const cloneFor = (orig: string): string => {
+    const hit = made.get(orig);
+    if (hit) return hit;
+    const m = new RegExp(`<hh:paraPr id="${orig}"[\\s\\S]*?</hh:paraPr>`).exec(header);
+    if (!m || !/<hh:breakSetting\b/.test(m[0])) return orig;
+    if (/keepWithNext="1"/.test(m[0])) return orig;
+    const id = String(nextId++);
+    added.push(m[0].replace(/<hh:paraPr id="\d+"/, `<hh:paraPr id="${id}"`).replace(/(<hh:breakSetting\b[^>]*?)keepWithNext="0"/, `$1keepWithNext="1"`));
+    made.set(orig, id);
+    return id;
+  };
+  const sections = [...doc.sections];
+  const want = new Set(ids);
+  for (const p of doc.paragraphs.filter((x) => want.has(x.id)).sort((a, b) => b.section - a.section || b.start - a.start)) {
+    let s = sections[p.section].slice(p.start, p.end);
+    if (p.lineseg) s = s.slice(0, p.lineseg[0] - p.start) + s.slice(p.lineseg[1] - p.start);
+    s = s.replace(/^(<hp:p\b[^>]*?paraPrIDRef=")(\d+)/, (_, a: string, id: string) => `${a}${cloneFor(id)}`);
+    if (p.id === breakAt) s = s.replace(/^(<hp:p\b[^>]*?)pageBreak="0"/, `$1pageBreak="1"`);
+    sections[p.section] = sections[p.section].slice(0, p.start) + s + sections[p.section].slice(p.end);
+  }
+  if (added.length) {
+    header = header.replace(/(<hh:paraProperties\b[^>]*itemCnt=")(\d+)(")/, (_, a: string, n: string, b: string) => `${a}${Number(n) + added.length}${b}`);
+    header = header.replace("</hh:paraProperties>", `${added.join("")}</hh:paraProperties>`);
+  }
+  return repack(doc.entries, doc.sectionNames, sections, header);
+}
+
 /**
  * 배치 다듬기. changed = 바꾸거나 넣은 문단의 글 — 넣은 문단 때문에 결과 파일의 문단 번호는 원본과 달라지므로 글로 찾는다.
  * 같은 글이 바꾸지 않은 문단에도 있으면 그 문단도 함께 맞춰지지만, 모양(자간)만 바뀌고 글자는 그대로다.
@@ -357,7 +451,9 @@ export async function fitTemplateLayout(bytes: Uint8Array, changed: Set<string>)
   const first = m;
   const label = (id: number) => {
     const p = first.paras.find((x) => x.id === id);
-    const t = p ? paragraphText(p).trim().replace(/\s+/g, " ") : "";
+    // 표만 든 문단(제목 상자)은 칸 안 글로 부른다
+    const own = p ? paragraphText(p).trim() : "";
+    const t = (own || first.paras.filter((x) => x.parent === id).map(paragraphText).join(" ")).trim().replace(/\s+/g, " ");
     return t ? `「${t.slice(0, 18)}${t.length > 18 ? "…" : ""}」` : `문단 ${id}`;
   };
 
@@ -450,6 +546,35 @@ export async function fitTemplateLayout(bytes: Uint8Array, changed: Set<string>)
       m = mm;
       notes.push(`제목 띄우기: 제목 밑 ${label(tf)} 위에 간격(약 3mm)`);
     } else notes.push(`제목 띄우기 못 함: 제목 밑 ${label(tf)} 위에 간격을 두면 쪽이 늘어남`);
+  }
+
+  // ⑥ 홀로 남은 제목 넘기기 — 장 띠·과제 띠·□ 제목이 쪽 끝에 남고 본문은 다음 쪽에서 시작하면(2026-11-27 AX 계획 장 제목 상자)
+  // 원본에 「다음 문단과 함께」가 없으면 글이 길어지며 생긴다. 먼저 그것을 걸어 한글이 넘기게 하고(담당자가 나중에 한글에서 고쳐도
+  // 지켜진다), 그래도 남으면 묶음 첫 문단에 쪽 나눔을 건다.
+  const orphans = orphansOf(m);
+  if (orphans.length) {
+    const ids = orphans.flatMap((o) => o.ids);
+    const names = orphans.map((o) => label(o.first)).join(", ");
+    let trial = keepTogether(cur, ids);
+    let mm = await measure(trial);
+    let how = "다음 문단과 함께";
+    const left = mm ? orphansOf(mm).filter((o) => orphans.some((x) => x.first === o.first)) : orphans;
+    if (mm && left.length) {
+      // 한글이 지키지 않은 묶음만 쪽 나눔으로
+      let t2 = trial;
+      for (const o of left) t2 = keepTogether(t2, [o.first], o.first);
+      const m2 = await measure(t2);
+      if (m2) {
+        trial = t2;
+        mm = m2;
+        how = "다음 문단과 함께·쪽 나눔";
+      }
+    }
+    if (mm && !orphansOf(mm).some((o) => orphans.some((x) => x.first === o.first))) {
+      cur = trial;
+      m = mm;
+      notes.push(`제목 넘기기: 쪽 끝에 홀로 남은 ${names} 을 본문과 같은 쪽으로(${how})`);
+    } else notes.push(`제목 넘기기 못 함: ${names} 이 쪽 끝에 홀로 남음 — 앞 쪽 글을 줄이거나 제목 앞에서 쪽을 나누면 됩니다`);
   }
 
   // ⑤ 여백 채우기 — 한 쪽 문서만(여러 쪽은 줄 간격을 넓히면 쪽 넘김 자리가 흔들린다)

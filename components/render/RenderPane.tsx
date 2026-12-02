@@ -4,12 +4,13 @@
  * pages are shown as SVG thumbnails + one selected page (`/render?page=n&h=hash`).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, RefreshCw, ZoomIn, ZoomOut } from "lucide-react";
+import { AlertTriangle, CheckCircle2, RefreshCw, Wand2, ZoomIn, ZoomOut } from "lucide-react";
 import type { ExportReportDTO, Stage } from "@/lib/contracts";
 import { api, errorMessage } from "@/lib/client/api";
 import { cn, formatDateTime } from "@/lib/client/format";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { docAutoFixInstruction, fixableWarnings } from "@/lib/stages/autoFix";
 
 export interface RenderPaneProps {
   projectId: string;
@@ -20,9 +21,15 @@ export interface RenderPaneProps {
   /** there is a document to export */
   hasDoc: boolean;
   onReport?: (r: ExportReportDTO) => void;
+  /**
+   * 「경고 고치기」 — 에이전트가 원고를 고쳐 없앨 수 있는 내보내기 경고(한 장 넘침·편람·쪽 나눔 등)를 다듬기 지시로 넘긴다.
+   * 실행 끝의 자동 다듬기는 한 번만 돌고, 편집기에서 손으로 고친 뒤 다시 내보낸 경고는 아무도 고치지 않았다(2026-11-30).
+   */
+  onFixWarnings?: (instruction: string) => void;
+  fixDisabled?: boolean;
 }
 
-export function RenderPane({ projectId, stage, refreshKey, running, hasDoc, onReport }: RenderPaneProps) {
+export function RenderPane({ projectId, stage, refreshKey, running, hasDoc, onReport, onFixWarnings, fixDisabled }: RenderPaneProps) {
   const [report, setReport] = useState<ExportReportDTO | null>(null);
   const [loading, setLoading] = useState(hasDoc);
   const [error, setError] = useState<string | null>(null);
@@ -74,6 +81,7 @@ export function RenderPane({ projectId, stage, refreshKey, running, hasDoc, onRe
   const pages = report?.pageCount ?? 0;
   const pageUrl = (n: number) => api.renderPageUrl(projectId, stage, n, report?.hash);
   const ok = report ? report.ok && report.errors.length === 0 : null;
+  const fixable = report ? fixableWarnings(report.warnings) : [];
 
   return (
     <div className="flex h-full flex-col bg-slate-100">
@@ -100,6 +108,17 @@ export function RenderPane({ projectId, stage, refreshKey, running, hasDoc, onRe
             <label className="mr-1 flex items-center gap-1 text-[11px] text-slate-500">
               <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} /> 20초마다 갱신
             </label>
+          ) : null}
+          {onFixWarnings && fixable.length ? (
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={running || loading || fixDisabled}
+              onClick={() => onFixWarnings(docAutoFixInstruction(stage, fixable))}
+              title={["에이전트가 원고를 고쳐 아래 경고를 없앱니다(이어서 수정 요청):", ...fixable].join("\n")}
+            >
+              <Wand2 className="h-3.5 w-3.5" /> 경고 고치기 ({fixable.length}건)
+            </Button>
           ) : null}
           <Button size="sm" variant="outline" onClick={refresh} loading={loading} disabled={!hasDoc}>
             <RefreshCw className="h-3.5 w-3.5" /> 렌더 갱신
