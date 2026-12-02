@@ -5,7 +5,9 @@
  * 끼워 넣고 남는 행은 비워 둘 수밖에 없었다(2026-11-17 10월 현황: 표9 한 행 모자람, 표12 열한 행 남음).
  *
  * HWPX 의 표는 <hp:tr> 마다 칸(<hp:tc>)이 있고, 칸의 <hp:cellAddr rowAddr> 가 행 번호다. 위아래로 합친 칸(rowSpan>1)이
- * 걸린 자리에서 행을 넣거나 빼면 표가 깨지므로 그런 자리는 하지 않고 까닭을 남긴다. 안에 표가 든 표도 하지 않는다.
+ * 걸린 자리에 행을 넣으면 표가 깨지므로 하지 않고 까닭을 남긴다. 안에 표가 든 표도 하지 않는다.
+ * 행 빼기는 합친 칸이 걸려 있어도 한다(dropRow) — 못 빼면 원본 행의 글이 그대로 남아 다른 사업 내용이 결과물에 섞였다
+ * (2026-12-02 소상공인 양식 → 중소기업 AX: 표3 오른쪽 합친 칸 때문에 2행 「손님 관심·매출 증가」가 남음).
  */
 import { zipSync, type Zippable } from "fflate";
 import { escapeText } from "../hwpx/xml";
@@ -52,6 +54,37 @@ function rowsOf(tbl: string): [number, number][] | null {
   const out: [number, number][] = [];
   for (const m of tbl.matchAll(/<hp:tr>[\s\S]*?<\/hp:tr>/g)) out.push([m.index, m.index + m[0].length]);
   return out;
+}
+
+const TC_RE = /<hp:tc\b[\s\S]*?<\/hp:tc>/g;
+const spanOf = (tc: string) => Number(/rowSpan="(\d+)"/.exec(tc)?.[1] ?? 1);
+const heightOf = (tc: string) => Number(/<hp:cellSz\b[^>]*height="(\d+)"/.exec(tc)?.[1] ?? 0);
+const colOf = (tc: string) => Number(/colAddr="(\d+)"/.exec(tc)?.[1] ?? 0);
+
+/**
+ * rows 에서 r(0부터) 행을 빼고 합친 칸을 고친다 — 위에서 내려와 덮는 칸은 rowSpan·높이를 한 행만큼 줄이고,
+ * 이 행에서 시작해 아래로 이어지는 칸은 다음 행의 열 순서 자리로 옮긴다. 뺀 행 높이를 돌려준다(표 높이도 줄인다).
+ */
+export function dropRow(rows: string[], r: number): { rows: string[]; height: number } {
+  const tcs = [...rows[r].matchAll(TC_RE)].map((m) => m[0]);
+  const singles = tcs.filter((tc) => spanOf(tc) === 1).map(heightOf).filter((h) => h > 0);
+  const height = singles.length ? Math.min(...singles) : 0;
+  const shrink = (tc: string) =>
+    tc.replace(/(rowSpan=")(\d+)/, (_, a: string, n: string) => `${a}${Number(n) - 1}`).replace(/(<hp:cellSz\b[^>]*height=")(\d+)/, (_, a: string, h: string) => `${a}${Math.max(0, Number(h) - height)}`);
+  const out = [...rows];
+  for (let i = 0; i < r; i++) out[i] = out[i].replace(TC_RE, (tc) => (spanOf(tc) > r - i ? shrink(tc) : tc));
+  const moving = tcs.filter((tc) => spanOf(tc) > 1).map(shrink);
+  if (moving.length && r + 1 < out.length) {
+    let nextRow = out[r + 1];
+    for (const tc of moving) {
+      const after = [...nextRow.matchAll(TC_RE)].find((m) => colOf(m[0]) > colOf(tc));
+      const at = after ? after.index : nextRow.lastIndexOf("</hp:tr>");
+      nextRow = nextRow.slice(0, at) + tc + nextRow.slice(at);
+    }
+    out[r + 1] = nextRow;
+  }
+  out.splice(r, 1);
+  return { rows: out, height };
 }
 
 const rowSpans = (row: string) => [...row.matchAll(/<hp:cellSpan\b[^>]*rowSpan="(\d+)"/g)].map((m) => Number(m[1]));
@@ -114,8 +147,8 @@ export function applyRowOps(bytes: Uint8Array, ops: RowOp[], deletedTables: Set<
     // 행 i 의 칸이 아래로 몇 행을 덮는지 — 덮인 구간 [i, i+span-1]
     const covers = rows.flatMap((r, i) => rowSpans(r).filter((s) => s > 1).map((s) => [i, i + s - 1] as [number, number]));
     const crossesBoundary = (after: number) => covers.some(([a, b]) => a <= after - 1 && b >= after); // after(1부터) 행과 다음 행 사이를 가로지르는가
-    const touches = (row: number) => covers.some(([a, b]) => a <= row - 1 && b >= row - 1);
-    const next = [...rows];
+    let next = [...rows];
+    let lost = 0;
     // 뒤 행부터(같은 행이면 넣기 먼저) — 앞 행 번호가 흔들리지 않게
     const sorted = [...list].sort((a, b) => ("deleteRow" in b ? b.deleteRow : b.insertRowAfter) - ("deleteRow" in a ? a.deleteRow : a.insertRowAfter));
     for (const op of sorted) {
@@ -123,10 +156,12 @@ export function applyRowOps(bytes: Uint8Array, ops: RowOp[], deletedTables: Set<
         const r = op.deleteRow;
         if (!(r >= 1 && r <= rows.length)) errors.push(`표${orig}: ${r}행이 없습니다(1~${rows.length}행)`);
         else if (rows.length <= 1) errors.push(`표${orig}: 하나뿐인 행은 뺄 수 없습니다`);
-        else if (touches(r)) errors.push(`표${orig}: ${r}행은 위아래로 합친 칸에 걸려 있어 빼지 않았습니다 — 한글에서 빼 주세요`);
         else {
           changes.push({ table: orig, kind: "행 지움", row: r, text: rowText(rows[r - 1]) });
-          next.splice(r - 1, 1);
+          // 뒤 행부터 빼므로 r 앞의 행은 아직 제자리다(같은 행이면 넣기를 먼저 해 넣은 행은 r 뒤에 있다)
+          const d = dropRow(next, r - 1);
+          next = d.rows;
+          lost += d.height;
         }
         continue;
       }
@@ -152,7 +187,10 @@ export function applyRowOps(bytes: Uint8Array, ops: RowOp[], deletedTables: Set<
     }
     // 행 번호(rowAddr)를 다시 매기고 표의 행 수를 고친다. 표를 품은 문단의 줄 정보는 지워 한글이 다시 잰다
     const body = next.map((r, i) => r.replace("<!--new-->", "").replace(/(<hp:cellAddr\b[^>]*rowAddr=")\d+/g, `$1${i}`)).join("");
-    const head = tbl.slice(0, spans[0][0]).replace(/(\browCnt=")\d+/, `$1${next.length}`);
+    const head = tbl
+      .slice(0, spans[0][0])
+      .replace(/(\browCnt=")\d+/, `$1${next.length}`)
+      .replace(/(<hp:sz\b[^>]*\bheight=")(\d+)/, (_, a: string, h: string) => `${a}${Math.max(0, Number(h) - lost)}`);
     const tail = tbl.slice(spans[spans.length - 1][1]);
     // 위아래로 합친 칸이 있는 표는 rowAddr 가 행 순서와 같다(덮인 자리의 칸은 tr 에 없다) — 행 순서로 다시 매기면 맞다
     sections[t.section] = xml.slice(0, t.start) + head + body + tail + xml.slice(t.end);

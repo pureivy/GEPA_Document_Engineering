@@ -15,8 +15,11 @@ export function fixableWarnings(warnings: string[]): string[] {
 /** 자동 다듬기 지시 — 경고 목록 + 대원칙(고치려고 필요한 내용을 빼지 않는다) */
 export function docAutoFixInstruction(stage: string, warnings: string[]): string {
   const list = warnings.slice(0, 20);
+  // 양식 맞춰 쓰기는 원고(draft.dsl.md)가 없다 — 고칠 목록을 고친다
+  const target = stage === "template" ? "template/edits.json(고칠 목록)을 원본에 적용해" : `${stage}/draft.dsl.md 를`;
+  const how = stage === "template" ? "template/edits.json 을 Edit 로 고친다(처음부터 다시 쓰지 않는다 — 넣은 줄을 빼거나 두 줄을 합치고, 두 줄로 넘어가는 문단은 한 줄로 줄인다)." : "원고를 Edit 로 고친다(처음부터 다시 쓰지 않는다).";
   return [
-    `[자동 다듬기] 프로그램이 ${stage}/draft.dsl.md 를 한글 파일로 내보내 보니 아래 문제가 있다. 원고를 Edit 로 고친다(처음부터 다시 쓰지 않는다).`,
+    `[자동 다듬기] 프로그램이 ${target} 한글 파일로 내보내 보니 아래 문제가 있다. ${how}`,
     "대원칙: 간결하게, 꼭 필요한 것은 빼지 않고 없어야 할 것은 넣지 않는다. 경고를 없애려고 계획 대비 실적·성과 같은 핵심을 빼지 않는다 — 줄일 것은 근거 문서번호·되풀이·경위·행정 세부다.",
     `- ${list.join("\n- ")}`,
     ...(warnings.length > list.length ? [`(그 밖에 ${warnings.length - list.length}건 — 같은 종류면 함께 고친다)`] : []),

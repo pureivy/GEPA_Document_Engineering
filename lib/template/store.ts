@@ -146,7 +146,8 @@ export async function buildTemplateResult(workspaceDir: string): Promise<Templat
   const tidy = newWriting ? tidyNewWriting(r.bytes) : { bytes: r.bytes, notes: [] as string[] };
   r.bytes = tidy.bytes;
   // 배치 다듬기 — 끝 몇 글자만 내려간 바꾼 문단은 자간을 좁히고, 통째로 넘어가 앞 쪽을 비운 표는 높이를 줄여 본다(fit.ts)
-  const fit = r.changes.length || rows.changes.length ? await fitTemplateLayout(r.bytes, new Set(r.changes.filter((c) => c.kind !== "지움").map((c) => c.after))).catch((e: Error) => ({ bytes: r.bytes, notes: [`배치 다듬기 실패: ${e.message}`] })) : { bytes: r.bytes, notes: [] };
+  const before = await basePages(dir);
+  const fit = r.changes.length || rows.changes.length ? await fitTemplateLayout(r.bytes, new Set(r.changes.filter((c) => c.kind !== "지움").map((c) => c.after)), { basePages: before }).catch((e: Error) => ({ bytes: r.bytes, notes: [`배치 다듬기 실패: ${e.message}`] })) : { bytes: r.bytes, notes: [] };
   r.bytes = fit.bytes;
   // 빈 상자(표 칸·글상자)가 남으면 한글이 열다 죽는다 — 어느 단계가 비웠든 여기서 빈 문단을 채운다(engine.ts fillEmptyBoxes)
   const boxes = fillEmptyBoxes(r.bytes);
@@ -162,8 +163,9 @@ export async function buildTemplateResult(workspaceDir: string): Promise<Templat
   const outPages = h?.texts?.length ?? h?.pngs.length;
   if (outPages) {
     pageCount = outPages;
-    const before = await basePages(dir);
-    if (before && before !== outPages && !newWriting) warnings.unshift(`[쪽수] 원본 ${before}쪽 → ${outPages}쪽 — 글 길이가 달라져 쪽 넘김이 바뀌었습니다. 늘어난 문단을 줄이거나 한글에서 확인하세요`);
+    // 한 장 양식은 두 쓰임 모두 한 장이 모양이다 — 넘치면 실행 끝에 에이전트가 줄을 줄이게 한다(runIntegration 자동 다듬기)
+    if (before === 1 && outPages > 1) warnings.unshift(`[한 장 넘침] 원본 양식은 한 장인데 결과가 ${outPages}쪽입니다 — 넣은 줄을 빼거나 두 줄을 합쳐 원본 글 줄 수 안으로 줄입니다`);
+    else if (before && before !== outPages && !newWriting) warnings.unshift(`[쪽수] 원본 ${before}쪽 → ${outPages}쪽 — 글 길이가 달라져 쪽 넘김이 바뀌었습니다. 늘어난 문단을 줄이거나 한글에서 확인하세요`);
   }
   // 한 장짜리 결과에는 쪽번호를 찍지 않는다(담당자 2026-11-18: "1장짜리인데 1이라고 표시할 필요가 없다")
   if (pageCount === 1) r.bytes = dropPageNumber(r.bytes).bytes;

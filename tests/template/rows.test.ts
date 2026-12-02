@@ -1,6 +1,6 @@
 /**
  * 표 행 넣기·빼기(lib/template/rows.ts) — 월별 현황처럼 사업 수가 바뀌면 표 행 수도 바뀐다(2026-11-17 10월 현황: 표9 한 행 모자람,
- * 표12 열한 행 남음). 위아래로 합친 칸이 걸린 자리는 표가 깨지므로 하지 않는다.
+ * 표12 열한 행 남음). 위아래로 합친 칸이 걸린 자리에 넣기는 표가 깨지므로 하지 않는다(빼기는 한다).
  */
 import { describe, expect, it } from "vitest";
 import { strToU8, unzipSync, zipSync } from "fflate";
@@ -41,17 +41,31 @@ describe("applyRowOps", () => {
     expect(cellsOf(r.bytes, 1)).toEqual(["0:사업", "0:예산", "1:첫째", "1:예산", "2:둘째", "2:2", "3:가", "3:10", "4:나", "4:20"]);
   });
 
-  it("합친 칸이 걸린 자리는 하지 않고 까닭을 남긴다 — 표는 그대로", () => {
+  it("합친 칸이 걸린 자리에는 넣지 않고 까닭을 남긴다 — 표는 그대로", () => {
     const before = sec(hwpx());
     const r = applyRowOps(hwpx(), [
       { table: 2, insertRowAfter: 1, cells: ["x", "y"] }, // 1·2행 사이를 합친 칸이 가로지른다
-      { table: 2, deleteRow: 2 }, // 2행은 합친 칸에 덮여 있다
       { table: 2, insertRowAfter: 3, like: 1, cells: ["x", "y"] }, // 1행은 합친 칸이 있어 본뜰 수 없다
       { table: 9, deleteRow: 1 },
     ]);
     expect(r.changes).toEqual([]);
-    expect(r.errors).toHaveLength(4);
+    expect(r.errors).toHaveLength(3);
     expect(sec(r.bytes)).toBe(before);
+  });
+
+  // 2026-12-02 소상공인 양식: 오른쪽 칸이 두 행을 덮은 표에서 2행을 못 빼 원본 내용(손님 관심·매출 증가)이 결과물에 남았다
+  it("합친 칸에 덮인 행도 뺀다 — 덮은 칸은 한 행 줄어든다", () => {
+    const r = applyRowOps(hwpx(), [{ table: 2, deleteRow: 2 }]);
+    expect(r.errors).toEqual([]);
+    expect(cellsOf(r.bytes, 2)).toEqual(["0:묶음", "0:a", "1:끝", "1:c"]);
+    expect(sec(r.bytes)).toMatch(/<hp:cellAddr colAddr="0" rowAddr="0"\/><hp:cellSpan colSpan="1" rowSpan="1"\/>/);
+  });
+
+  it("합친 칸이 시작하는 행을 빼면 그 칸은 다음 행으로 옮겨 간다", () => {
+    const r = applyRowOps(hwpx(), [{ table: 2, deleteRow: 1 }]);
+    expect(r.errors).toEqual([]);
+    expect(cellsOf(r.bytes, 2)).toEqual(["0:묶음", "0:b", "1:끝", "1:c"]);
+    expect(readTemplate(r.bytes).tableDims[2]).toEqual({ rows: 2, cols: 2 });
   });
 
   it("합친 칸이 끝난 아래는 넣을 수 있다", () => {

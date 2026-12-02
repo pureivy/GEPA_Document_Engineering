@@ -363,6 +363,12 @@ export function startStageRun(opts: StartStageRunOptions): { runId: string; sess
           }
           await ensureRendered(stageDir(opts.project.id, "template"));
           console.log(`[runIntegration] template: v${r.version} 바뀐 곳 ${r.changes}, 경고 ${r.report.warnings.length}, ${Math.round((Date.now() - started) / 1000)}s`);
+          // 한 장 양식이 넘쳤으면 한 번만 에이전트에게 줄이게 한다(2026-12-02 소상공인 한 장 양식 → 2쪽). 두 번째부터는 경고로 남긴다
+          const fix = r.report.warnings.filter((w) => w.startsWith("[한 장 넘침]"));
+          if (fix.length && !opts.docAutoFix && run.status === "succeeded" && run.sessionId) {
+            console.log("[runIntegration] template: 한 장 넘침 — 자동 다듬기");
+            startStageRun({ ...opts, resumeSessionId: run.sessionId, docAutoFix: true, instruction: docAutoFixInstruction("template", fix) });
+          }
         })
         .catch((e: Error) => console.error("[runIntegration] template 결과 만들기 실패:", e.message));
       return;

@@ -103,6 +103,46 @@ describe("applyEdits", () => {
     expect(order).toEqual(["제목", " - (대상) 전 부서", "36", " - (자료) 사업별 1장", "36", " - (기한) 11. 19.(목)", "39", "□ 일정"]);
   });
 
+  // 2026-12-02 소상공인 양식 → 중소기업 AX: 단락 끝 줄 뒤에 넣은 줄 앞에만 빈 줄이 생겨 표가 2쪽으로 밀렸다
+  it("줄마다 띄우지 않은 양식에서 단락 끝 줄 뒤에 넣으면 띄움 줄을 더 두지 않는다", () => {
+    const sec =
+      `<hs:sec><hp:p id="0"><hp:run charPrIDRef="0"><hp:secPr/><hp:t>제목</hp:t></hp:run></hp:p>` +
+      p([[0, " 지원대상 : 중소기업"]]) + p([[0, " 지원규모 : 40개사"]]) + p([[0, ""]]) + p([[0, "□ 사업내용"]]) + `</hs:sec>`;
+    const bytes = zipSync({ mimetype: [strToU8("application/hwp+zip"), { level: 0 }], "Contents/header.xml": strToU8(HEADER), "Contents/section0.xml": strToU8(sec) });
+    const r = applyEdits(readTemplate(bytes), { edits: [{ insertAfter: 2, like: 2, runs: { "0": " 추진체계 : 전략기획팀" } }] });
+    const texts = readTemplate(r.bytes).paragraphs.map((x) => x.runs.map((t) => t.text).join(""));
+    expect(texts).toEqual(["제목", " 지원대상 : 중소기업", " 지원규모 : 40개사", " 추진체계 : 전략기획팀", "", "□ 사업내용"]);
+  });
+
+  // 양식이 단락 끝 줄에만 넓은 줄 간격을 줬을 때, 그 뒤에 넣은 줄이 새 끝 줄이 된다(가운데 줄만 벌어지지 않게)
+  it("단락 끝 줄의 문단 모양은 마지막으로 넣은 줄로 옮긴다", () => {
+    const q = (pp: number, t: string) => `<hp:p id="0" paraPrIDRef="${pp}"><hp:run charPrIDRef="0"><hp:t>${t}</hp:t></hp:run></hp:p>`;
+    const sec = `<hs:sec><hp:p id="0"><hp:run charPrIDRef="0"><hp:secPr/><hp:t>제목</hp:t></hp:run></hp:p>` + q(26, "    - 첫 줄") + q(33, "    - 끝 줄") + q(7, "&lt;표 제목&gt;") + `</hs:sec>`;
+    const bytes = zipSync({ mimetype: [strToU8("application/hwp+zip"), { level: 0 }], "Contents/header.xml": strToU8(HEADER), "Contents/section0.xml": strToU8(sec) });
+    const r = applyEdits(readTemplate(bytes), { edits: [{ insertAfter: 2, like: 1, runs: { "0": "    - 넣은 줄" } }] });
+    const order = [...sectionOf(r.bytes).matchAll(/paraPrIDRef="(\d+)"[^>]*>(?:<hp:run[^>]*><hp:t>([^<]*))?/g)].map((m) => `${m[1]}:${m[2] ?? ""}`);
+    expect(order).toEqual(["26:    - 첫 줄", "26:    - 끝 줄", "33:    - 넣은 줄", "7:&lt;표 제목&gt;"]);
+  });
+
+  // ❍ 는 기호 글꼴의 사용자 영역 글자(U+F06D)라 AI 에게 보이지 않아 새 글에서 빠졌다. 「-」 줄 들여쓰기도 줄마다 달라졌다
+  it("문단 앞머리(글머리·들여쓰기)는 원본대로 지킨다 — 고친 줄도 넣은 줄도", () => {
+    const sec =
+      `<hs:sec><hp:p id="0"><hp:run charPrIDRef="0"><hp:secPr/><hp:t>제목</hp:t></hp:run></hp:p>` +
+      p([[0, " "], [0, " 사업기간 : 2027년"]]) + p([[0, "    - 손님이 찾아오는 교육"]]) + `</hs:sec>`;
+    const bytes = zipSync({ mimetype: [strToU8("application/hwp+zip"), { level: 0 }], "Contents/header.xml": strToU8(HEADER), "Contents/section0.xml": strToU8(sec) });
+    const d = readTemplate(bytes);
+    expect(listParagraphs(d)).toContain("⟦1⟧◌ 사업기간");
+    const r = applyEdits(d, {
+      edits: [
+        { p: 1, runs: { "1": " 지원대상 : 중소기업" } },
+        { p: 2, runs: { "0": "  - 기초교육: 권역별 1회" } },
+        { insertAfter: 1, like: 1, runs: { "1": "◌ 추진체계 : 전략기획팀" } },
+      ],
+    });
+    const texts = readTemplate(r.bytes).paragraphs.map((x) => x.runs.map((t) => t.text).join(""));
+    expect(texts).toEqual(["제목", "  지원대상 : 중소기업", "  추진체계 : 전략기획팀", "    - 기초교육: 권역별 1회"]);
+  });
+
   it("없는 번호·지울 수 없는 문단은 적용하지 않고 까닭을 남긴다", () => {
     const d = readTemplate(hwpx());
     const r = applyEdits(d, {

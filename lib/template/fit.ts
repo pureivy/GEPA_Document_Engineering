@@ -14,6 +14,7 @@
  * ④ 제목 띄우기: 문서 맨 위 제목 표 바로 밑에 붙은 짧은 줄(부서·날짜)은 위에 간격을 둔다 — 줄 간격을 못 넓혀도 이것만은 한다.
  * ⑥ 제목 넘기기: 장 띠·과제 띠·□ 제목(과 그 밑 빈 줄)만 쪽 끝에 남고 본문은 다음 쪽에서 시작하면 「다음 문단과 함께」를 걸어
  *    본문과 같은 쪽으로 넘긴다. 한글이 그래도 남기면 쪽 나눔을 건다. 일부러 나눈 쪽 앞은 건드리지 않는다.
+ * ⑦ 쪽 되돌리기: 원본보다 한 쪽 늘었고 늘어난 마지막 쪽이 60mm 안쪽만 찼으면 본문 줄 간격을 최대 20%p 줄여 원본 쪽 수로 되돌린다.
  * ⑤ 여백 채우기: 한 쪽짜리 문서의 아래가 10mm 넘게 비면 본문 문단의 줄 간격을 넓혀 채운다. 쪽 수가 늘면 한 단계씩 물린다.
  *    (담당자 2026-11-18: "문서 전체적으로 줄간격이 좀 더 넓으면 좋겠고, 공간이 여의치 않을 때에는 제목과 전략기획팀 그 부분만이라도")
  *
@@ -292,6 +293,10 @@ function tightenLines(bytes: Uint8Array, ids: number[], dec: number): Uint8Array
   return repack(doc.entries, doc.sectionNames, sections, header);
 }
 
+/** ⑦ 쪽 되돌리기: 늘어난 마지막 쪽이 이만큼(HWPUNIT, 60mm) 안쪽만 찼을 때, 줄여 볼 줄 간격(%p) */
+const PULLBACK_MAX = 17010;
+const PULLBACK_STEPS = [10, 15, 20];
+
 /** 넓혀 볼 줄 간격(%p) — 큰 것부터, 쪽이 늘지 않는 첫 단계를 쓴다 */
 const WIDEN_STEPS = [30, 20, 15, 10, 5];
 /** 한 쪽 문서의 아래가 이만큼(HWPUNIT, 10mm) 넘게 비면 넓힌다 */
@@ -349,8 +354,13 @@ function spaceBefore(bytes: Uint8Array, id: number, gap: number): Uint8Array {
 
 /** 제목 줄로 보는 길이(빈칸 빼고) */
 const HEADING_MAX = 40;
-/** 장·절·과제 글머리 — Ⅰ, ①, 󰊱(한글 사설 영역 글머리), □ ■ ◆ ◇ ❖, 1. 가. */
-const HEADING_GLYPH = /^[\s　]*(?:[Ⅰ-Ⅻ]|[①-⑳]|\p{Co}|[□■◆◇❖]|\d{1,2}\.\s|[가-하]\.\s)/u;
+/**
+ * 장·절·과제 글머리 — Ⅰ, ①, 󰊱(한글 사설 영역 글머리, U+F0000 이후), □ ■ ◆ ◇ ❖, 1. 가.
+ * 기호 글꼴의 ❍(U+F06D 등 BMP 사용자 영역)는 본문 글머리라 넣지 않는다 — 넣으면 짧은 ❍ 줄이 모두 제목이 된다.
+ */
+const HEADING_GLYPH = /^[\s　]*(?:[Ⅰ-Ⅻ]|[①-⑳]|[\u{F0000}-\u{10FFFD}]|[□■◆◇❖]|\d{1,2}\.\s|[가-하]\.\s)/u;
+/** 표·그림 제목 「<네이버스마트플레이스>」 — 아래 표와 떨어지면 안 된다(2026-12-02: 제목만 1쪽 끝에 남고 표는 2쪽) */
+const CAPTION = /^[\s　]*[<〈＜《][^<>〈〉＜＞《》]{1,40}[>〉＞》][\s　]*$/u;
 
 export type ParaKind = "heading" | "blank" | "body";
 
@@ -364,7 +374,7 @@ function kindOf(doc: { paras: TParagraph[]; tableDims: Record<number, { rows: nu
   if (p.tables.length || p.hasObject) return "body";
   const t = paragraphText(p).trim();
   if (!t) return "blank";
-  return t.replace(/\s/g, "").length <= HEADING_MAX && HEADING_GLYPH.test(t) ? "heading" : "body";
+  return (t.replace(/\s/g, "").length <= HEADING_MAX && HEADING_GLYPH.test(t)) || CAPTION.test(t) ? "heading" : "body";
 }
 
 export interface OrphanInput {
@@ -443,7 +453,7 @@ function keepTogether(bytes: Uint8Array, ids: number[], breakAt?: number): Uint8
  * 배치 다듬기. changed = 바꾸거나 넣은 문단의 글 — 넣은 문단 때문에 결과 파일의 문단 번호는 원본과 달라지므로 글로 찾는다.
  * 같은 글이 바꾸지 않은 문단에도 있으면 그 문단도 함께 맞춰지지만, 모양(자간)만 바뀌고 글자는 그대로다.
  */
-export async function fitTemplateLayout(bytes: Uint8Array, changed: Set<string>): Promise<FitResult> {
+export async function fitTemplateLayout(bytes: Uint8Array, changed: Set<string>, opts: { basePages?: number | null } = {}): Promise<FitResult> {
   const notes: string[] = [];
   let cur = bytes;
   let m = await measure(cur);
@@ -575,6 +585,32 @@ export async function fitTemplateLayout(bytes: Uint8Array, changed: Set<string>)
       m = mm;
       notes.push(`제목 넘기기: 쪽 끝에 홀로 남은 ${names} 을 본문과 같은 쪽으로(${how})`);
     } else notes.push(`제목 넘기기 못 함: ${names} 이 쪽 끝에 홀로 남음 — 앞 쪽 글을 줄이거나 제목 앞에서 쪽을 나누면 됩니다`);
+  }
+
+  // ⑦ 쪽 되돌리기 — 원본보다 한 쪽 늘었고 늘어난 마지막 쪽에 조금(표 제목과 작은 표 등)만 넘어왔으면, 본문 줄 간격을 줄여
+  // 원본 쪽 수로 되돌린다(2026-12-02 소상공인 한 장 양식 → 중소기업 AX: 과제가 하나 늘어 마지막 표만 2쪽으로 넘어감).
+  // ③ 은 문단 꼬리 한두 줄만 다룬다. 쪽 수가 줄지 않으면 원래대로 둔다
+  if (opts.basePages && m.pages === opts.basePages + 1) {
+    const pos = pageMap(m);
+    const lastPg = Math.max(0, ...pos.map((q) => q.endPage));
+    const bottom = Math.max(0, ...pos.filter((q) => q.endPage === lastPg).map((q) => q.bottom));
+    const forced = pos.some((q) => q.startPage === lastPg && q.forced);
+    if (!forced && bottom <= PULLBACK_MAX) {
+      const ids = m.paras.filter((p) => p.parent === undefined && !p.tables.length && !p.hasObject && paragraphText(p).trim()).map((p) => p.id);
+      let ok = false;
+      for (const dec of PULLBACK_STEPS) {
+        const trial = tightenLines(cur, ids, dec);
+        const mm = await measure(trial);
+        if (mm && mm.pages < m.pages) {
+          cur = trial;
+          m = mm;
+          ok = true;
+          notes.push(`쪽 되돌리기: ${lastPg + 1}쪽으로 넘어간 ${Math.round(bottom / 283.5)}mm 를 앞으로 당겨 원본처럼 ${m.pages}쪽(본문 줄 간격 -${dec}%p)`);
+          break;
+        }
+      }
+      if (!ok) notes.push(`쪽 되돌리기 못 함: 원본 ${opts.basePages}쪽인데 ${lastPg + 1}쪽으로 넘어간 부분이 줄 간격을 ${PULLBACK_STEPS[PULLBACK_STEPS.length - 1]}%p 줄여도 들어가지 않음 — 줄 수를 줄이면 들어갑니다`);
+    }
   }
 
   // ⑤ 여백 채우기 — 한 쪽 문서만(여러 쪽은 줄 간격을 넓히면 쪽 넘김 자리가 흔들린다)

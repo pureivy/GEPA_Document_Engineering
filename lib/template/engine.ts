@@ -246,6 +246,7 @@ export function listParagraphs(doc: TemplateDoc, title = "양식"): string {
     "",
     "한 줄이 문단 하나다. 맨 앞 숫자가 문단 번호, `⟦칸⟧` 뒤가 그 칸(같은 글자 모양이 이어진 조각)의 글자다.",
     "`[표N r행c열]` 은 표 칸 안의 문단, `[표N]` 은 그 표를 품은 문단, `[그림]` 은 그림·도형을 품은 문단이다.",
+    "`◌` 는 기호 글꼴 글머리(❍ 등)다. 문단 앞머리(들여쓰기 빈칸·글머리)는 엔진이 원본대로 지키므로 새 글에는 내용만 쓴다.",
     "",
   ];
   for (const p of doc.paragraphs) {
@@ -264,7 +265,7 @@ export function listParagraphs(doc: TemplateDoc, title = "양식"): string {
       .map((r) => {
         const hint = r.charPr ? doc.charHints[r.charPr] : "";
         const bold = hint && /굵게|색#|첨자/.test(hint) ? ` ${hint.split(" ").filter((h) => !h.endsWith("pt")).join(" ")}` : "";
-        return `⟦${r.k}${bold}⟧${r.text.replace(/\n/g, "↵").replace(/\t/g, "⇥")}`;
+        return `⟦${r.k}${bold}⟧${r.text.replace(/\n/g, "↵").replace(/\t/g, "⇥").replace(/\p{Co}/gu, "◌")}`;
       })
       .join("");
     lines.push(`${p.id} ${tags.length ? tags.join(" ") + " " : ""}${body}`);
@@ -282,8 +283,26 @@ export interface ApplyResult {
   warnings: string[];
 }
 
+/** 문단 앞머리 — 들여쓰기 빈칸과 글머리(기호 글꼴 ❍ 은 사용자 영역 글자 U+F06D 등, ◌ 는 문단 목록에 보인 모양) */
+const LEAD_RE = /^[\s　]*(?:[\p{Co}◌❍○◦ㅇ❖◇◆□■▪•·∙※\-–]+[\s　]*)?/u;
+
+/**
+ * 새 글의 앞머리를 원본 칸의 앞머리로 바꾼다. 양식의 ❍·❖ 글머리는 기호 글꼴의 사용자 영역 글자라 AI 에게 보이지 않아
+ * 새 글에서 통째로 빠졌고, 「-」 줄의 들여쓰기 빈칸 수도 줄마다 달라졌다(2026-12-02 소상공인 양식 → 중소기업 AX:
+ * 사업개요·사업내용의 ❍ 가 모두 사라짐). 모양은 양식의 것이므로 엔진이 지킨다 — AI 는 내용만 쓴다.
+ */
+export function keepLead(orig: string, v: string): string {
+  if (v === "") return v;
+  const lead = LEAD_RE.exec(orig)?.[0] ?? "";
+  if (!lead) return v;
+  const mine = LEAD_RE.exec(v)?.[0] ?? "";
+  return lead + v.slice(mine.length);
+}
+
 function runsMapValid(p: TParagraph, runs: Record<string, string>, errors: string[], label: string): [TRun, string][] {
   const out: [TRun, string][] = [];
+  // 앞머리는 첫 글자 칸까지만 본다(그 뒤 칸의 빈칸·기호는 문장 가운데다)
+  const firstText = p.runs.findIndex((r) => /\S/.test(r.text));
   for (const [k, v] of Object.entries(runs ?? {})) {
     const r = p.runs[Number(k)];
     if (!r || !/^\d+$/.test(k)) {
@@ -294,7 +313,7 @@ function runsMapValid(p: TParagraph, runs: Record<string, string>, errors: strin
       errors.push(`${label}: 문단 ${p.id} 칸 ${k} 의 값이 글자가 아닙니다`);
       continue;
     }
-    out.push([r, v]);
+    out.push([r, firstText >= 0 && Number(k) <= firstText ? keepLead(r.text, v) : v]);
   }
   return out;
 }
@@ -369,7 +388,10 @@ export function applyEdits(doc: TemplateDoc, input: TemplateEdits): ApplyResult 
       const text = like.runs.map((r) => sets.find(([x]) => x === r)?.[1] ?? r.text).join("");
       // 뒤 문단에 띄움 줄이 있으면 새 줄 앞에도 같은 띄움 줄을 둔다: 뒤 문단 · (띄움) · 새 줄 · 원래 띄움 · 다음 줄
       // 띄움 줄 모양은 본뜬 문단 앞의 것을 먼저 쓴다 — 없으면 뒤 문단의 띄움 줄
-      const sp = spacerAfter(doc, after) ? (spacerBefore(doc, like) ?? spacerAfter(doc, after)) : null;
+      // 줄마다 띄운 양식일 때만이다 — 뒤 문단의 띄움 줄이 단락 끝 띄움(다음 □ 제목 앞)이면 새 줄 앞에 또 띄우면 안 된다
+      // (2026-12-02 소상공인 양식: 개요 끝 줄·내용 끝 줄 뒤에 넣은 「추진체계」「우수사례집」 앞만 한 줄씩 벌어져 표가 2쪽으로 밀림)
+      const perLine = spacerBefore(doc, like) ?? spacerBefore(doc, after);
+      const sp = spacerAfter(doc, after) && perLine ? perLine : null;
       const spacerXml = sp ? doc.sections[sp.section].slice(sp.start, sp.end) : "";
       inserts.push({ after, str: spacerXml + str, like, text });
       continue;
@@ -448,6 +470,24 @@ export function applyEdits(doc: TemplateDoc, input: TemplateEdits): ApplyResult 
     changes.push({ p: p.id, kind: "고침", before, after, ...(p.cell ? { cell: p.cell } : {}) });
     const grow = after.length - before.length;
     if (before.length >= 15 && grow > Math.max(8, before.length * 0.15)) warnings.push(`[길이] 문단 ${p.id}: ${before.length}자 → ${after.length}자 — 줄이 늘어 쪽이 밀릴 수 있습니다`);
+  }
+  // 단락 끝 줄 모양 넘기기 — 양식은 단락 마지막 줄에만 넓은 줄 간격(다음 표 제목·□ 와 띄움)을 주곤 한다. 그 뒤에 같은 급의
+  // 줄을 넣으면 넓은 간격이 가운데 줄에 남아 그 자리만 벌어졌다(2026-12-02 소상공인 양식: 「- SNS 개설」 줄 160%→200%).
+  // 같은 글머리의 줄을 본떴는데 문단 모양이 다르면, 끝 줄 모양은 마지막으로 넣은 줄로 옮기고 원래 끝 줄은 본뜬 줄 모양을 쓴다.
+  const paraPrOf = (q: TParagraph) => /paraPrIDRef="(\d+)"/.exec(doc.sections[q.section].slice(q.start, q.end))?.[1];
+  const leadOf = (q: TParagraph) => (LEAD_RE.exec(paragraphText(q))?.[0] ?? "").trim();
+  const lastInsert = new Map<number, (typeof inserts)[number]>();
+  for (const ins of inserts) lastInsert.set(ins.after.id, ins);
+  for (const ins of lastInsert.values()) {
+    const a = ins.after;
+    const endPr = paraPrOf(a);
+    const likePr = paraPrOf(ins.like);
+    if (!endPr || !likePr || endPr === likePr || a.cell || coveredByDelete(a) || leadOf(a) !== leadOf(ins.like) || !leadOf(a)) continue;
+    const xml = doc.sections[a.section];
+    const at = xml.indexOf(`paraPrIDRef="${endPr}"`, a.start);
+    reps[a.section].push({ section: a.section, s: at, e: at + `paraPrIDRef="${endPr}"`.length, str: `paraPrIDRef="${likePr}"` });
+    const cut = ins.str.lastIndexOf("<hp:p ");
+    ins.str = ins.str.slice(0, cut) + ins.str.slice(cut).replace(`paraPrIDRef="${likePr}"`, `paraPrIDRef="${endPr}"`);
   }
   // 넣기: 같은 문단 뒤에 여럿이면 적은 순서대로
   for (const ins of inserts) {
