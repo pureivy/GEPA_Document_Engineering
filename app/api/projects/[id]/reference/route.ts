@@ -9,7 +9,7 @@
  * first name in reference_name (the frozen prompts read it) and every name in reference_names (JSON).
  */
 import { eq } from "drizzle-orm";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { removeSync } from "@/lib/fsSafe";
 import { getDb } from "@/lib/db/client";
@@ -22,6 +22,8 @@ import { KIND_LABEL, isProjectKind, stagesOf } from "@/lib/kinds";
 import { projectDir } from "@/lib/storage/paths";
 import { extractReferenceText, referenceMarkdownMulti, referenceExtension, REFERENCE_EXTENSIONS, type ReferenceDoc } from "@/lib/reference/extract";
 import { referenceRoleFor } from "@/lib/contracts";
+import { ocrMarkdown, ocrPdfFile, scanAvailable } from "@/lib/closeout/scanPdf";
+import { tmpdir } from "node:os";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,6 +40,37 @@ function safeNameOf(name: string): string {
 
 function cacheDir(id: string): string {
   return join(projectDir(id), "reference", ".extracted");
+}
+
+/** 스캔 PDF 쪽 그림 폴더(프로젝트 폴더 기준 경로와 함께) — 에이전트가 수치를 그림으로 확인한다 */
+function pagesOf(id: string, name: string): { dir: string; rel: string } {
+  const base = name.replace(/\.pdf$/i, "");
+  return { dir: join(projectDir(id), "reference", ".pages", base), rel: `reference/.pages/${base}` };
+}
+
+/** 참고 문서로 받는 스캔 PDF 쪽 수 상한 — 견적서·과업지시서는 몇 쪽이고, 올리는 동안 기다리게 되므로 */
+const REFERENCE_OCR_PAGES = 40;
+
+/**
+ * 글자 층이 없는 PDF(스캔)를 한국어 OCR 로 읽는다. 참고자료(견적서)가 "글자를 읽지 못했습니다"로 거절됐다(2026-11-16 장부 U2) —
+ * 결과·정산 자료함은 이미 스캔을 읽었다(lib/closeout/scanPdf.ts). 도구가 없는 PC 면 undefined(예전처럼 거절).
+ */
+async function ocrReference(id: string, name: string, bytes: Uint8Array): Promise<string | undefined> {
+  if (!/\.pdf$/i.test(name) || !scanAvailable()) return undefined;
+  const work = mkdtempSync(join(tmpdir(), "gepa-ref-"));
+  try {
+    const src = join(work, "in.pdf");
+    writeFileSync(src, bytes);
+    const pages = pagesOf(id, name);
+    const r = await ocrPdfFile(src, pages.dir, REFERENCE_OCR_PAGES);
+    if (!r || !r.ocr.replace(/^=== p\d+\s*$/gm, "").trim()) return undefined;
+    return ocrMarkdown(name, r.ocr, r.pageCount, r.rendered, pages.rel);
+  } catch (e) {
+    console.error(`[reference] ${name} 글자 인식 실패: ${(e as Error).message}`);
+    return undefined;
+  } finally {
+    removeSync(work);
+  }
 }
 
 /** extracted text of an already-uploaded file: the cache, or re-extracted from the original (projects from before the cache existed) */
@@ -98,7 +131,15 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       const e = extractReferenceText(name, bytes);
       incoming.push({ name, bytes, text: e.text, truncated: e.truncated });
     } catch (e) {
-      return jsonError(422, `${file.name}: ${(e as Error).message}`);
+      // 스캔 PDF 면 글자 인식으로 한 번 더(쪽당 1초 남짓)
+      const ocr = await ocrReference(id, name, bytes);
+      if (ocr) {
+        incoming.push({ name, bytes, text: ocr, truncated: false });
+        continue;
+      }
+      const why = (e as Error).message;
+      const hint = /글자를 읽지 못했습니다/.test(why) && /\.pdf$/i.test(name) ? " — 스캔한 PDF 로 보입니다. 이 PC 에서는 글자 인식(OCR)을 쓸 수 없어 읽지 못했습니다. 한글·워드 원본이 있으면 그것을 올려 주세요" : "";
+      return jsonError(422, `${file.name}: ${why}${hint}`);
     }
   }
   const dir = join(projectDir(id), "reference");
@@ -164,7 +205,7 @@ export async function DELETE(req: Request, ctx: { params: Promise<{ id: string }
   const names = referenceFileNames(row);
   if (!name || !names.includes(name)) return jsonError(404, `올린 파일에 없습니다: ${name}`);
   const dir = join(projectDir(id), "reference");
-  for (const f of [join(dir, name), join(cacheDir(id), `${name}.txt`)]) if (existsSync(f)) removeSync(f);
+  for (const f of [join(dir, name), join(cacheDir(id), `${name}.txt`), pagesOf(id, name).dir]) if (existsSync(f)) removeSync(f);
   const left = names.filter((n) => n !== name);
   const before = serializeProject(row);
   const role = referenceRoleFor(before.kind, before.contact.참고문서용도);

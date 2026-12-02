@@ -100,9 +100,8 @@ export function scanBacklog(projectId: string): { pending: number; running: bool
   return { pending: pendingScans(projectId).length, running: running.has(projectId) };
 }
 
-/** OCR 결과를 에이전트가 읽을 글로 — 쪽마다 그림 경로를 달아 숫자를 그림으로 확인하게 한다 */
-export function ocrMarkdown(name: string, ocr: string, pageCount: number, rendered: number): string {
-  const rel = `materials/pages/${name.replace(/\.pdf$/i, "")}`;
+/** OCR 결과를 에이전트가 읽을 글로 — 쪽마다 그림 경로를 달아 숫자를 그림으로 확인하게 한다(rel: 프로젝트 폴더에서 본 쪽 그림 폴더) */
+export function ocrMarkdown(name: string, ocr: string, pageCount: number, rendered: number, rel = `materials/pages/${name.replace(/\.pdf$/i, "")}`): string {
   const pages = ocr.split(/^=== (p\d{3})\s*$/m);
   const out = [
     `# 자료 — ${name} (스캔 PDF, 글자 인식)`,
@@ -118,10 +117,11 @@ export function ocrMarkdown(name: string, ocr: string, pageCount: number, render
   return out.join("\n");
 }
 
-/** PDF 하나: 쪽 그림 → OCR → text/<이름>.md. 실패하면 false(원본 직접 읽기 안내가 그대로 남는다) */
-export async function scanPdf(projectId: string, name: string): Promise<boolean> {
-  const dir = materialsDir(projectId);
-  const pagesDir = pagesDirOf(dir, name);
+/**
+ * PDF 하나를 쪽 그림(pagesDir/pNNN.jpg)으로 그리고 한국어 OCR 로 읽는다 — 자료함(scanPdf)과 참고자료 올리기(reference 라우트)가 같이 쓴다.
+ * 그린 쪽이 없으면 undefined. 도구가 없으면 부르는 쪽이 scanAvailable() 로 먼저 거른다.
+ */
+export async function ocrPdfFile(src: string, pagesDir: string, maxPages = MAX_PAGES): Promise<{ ocr: string; pageCount: number; rendered: number } | undefined> {
   const work = mkdtempSync(join(tmpdir(), "gepa-ocr-"));
   try {
     removeSync(pagesDir);
@@ -131,13 +131,25 @@ export async function scanPdf(projectId: string, name: string): Promise<boolean>
     writeFileSync(py, RENDER_PY, "utf8");
     writeFileSync(ps1, OCR_PS1, "utf8");
     // -E -P: 환경 변수·스크립트 폴더의 모듈을 끌어오지 않는다(PyMuPDF 는 사용자 site-packages 에 있어 -I 는 못 쓴다)
-    const pageCount = Number((await run(pythonBin(), ["-E", "-P", py, join(dir, name), pagesDir, String(DPI), String(MAX_PAGES)], 10 * 60_000)).trim()) || 0;
+    const pageCount = Number((await run(pythonBin(), ["-E", "-P", py, src, pagesDir, String(DPI), String(maxPages)], 10 * 60_000)).trim()) || 0;
     const rendered = readdirSync(pagesDir).filter((f) => f.endsWith(".jpg")).length;
-    if (!rendered) return false;
+    if (!rendered) return undefined;
     const outFile = join(work, "ocr.txt");
     await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps1, pagesDir, outFile], Math.max(5 * 60_000, rendered * 15_000));
-    const ocr = readFileSync(outFile, "utf8").replace(/^﻿/, "");
-    writeFileSync(join(dir, "text", `${name}.md`), ocrMarkdown(name, ocr, pageCount || rendered, rendered), "utf8");
+    return { ocr: readFileSync(outFile, "utf8").replace(/^﻿/, ""), pageCount: pageCount || rendered, rendered };
+  } finally {
+    removeSync(work);
+  }
+}
+
+/** PDF 하나: 쪽 그림 → OCR → text/<이름>.md. 실패하면 false(원본 직접 읽기 안내가 그대로 남는다) */
+export async function scanPdf(projectId: string, name: string): Promise<boolean> {
+  const dir = materialsDir(projectId);
+  const pagesDir = pagesDirOf(dir, name);
+  try {
+    const r = await ocrPdfFile(join(dir, name), pagesDir);
+    if (!r) return false;
+    writeFileSync(join(dir, "text", `${name}.md`), ocrMarkdown(name, r.ocr, r.pageCount, r.rendered), "utf8");
     writeFileSync(join(dir, "text", `${name}.note`), "스캔 PDF — 글자 인식(OCR) 결과, 수치는 쪽 그림으로 확인", "utf8");
     return true;
   } catch (e) {
@@ -146,8 +158,6 @@ export async function scanPdf(projectId: string, name: string): Promise<boolean>
     // 다시 올리면(saveMaterial) 지워져 한 번 더 시도한다 — 그 전에는 단계마다 같은 실패를 되풀이하지 않는다
     writeFileSync(join(dir, "text", `${name}.scanfail`), (e as Error).message, "utf8");
     return false;
-  } finally {
-    removeSync(work);
   }
 }
 

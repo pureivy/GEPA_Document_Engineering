@@ -6,7 +6,7 @@ import { FolderOpen, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
 import { DEFAULT_REFERENCE_ROLE, FUNDING_TYPES, TEMPLATE_MODES, type TemplateMode, REFERENCE_CHANGES_LABEL, REFERENCE_DOC_TITLE, REFERENCE_ROLES, type FundingType, type ProjectDTO, type ReferenceRole, type ReportForm } from "@/lib/contracts";
 import { OfficialMetaSchema } from "@/lib/docmodel/schema";
 import { approvalLineFor, approvalLineUpTo, DEFAULT_DELEGATION, DELEGATION_LEVELS, findUnit, senderTitleFor, type DelegationLevel } from "@/lib/org";
-import { api, errorMessage, type NewProjectInput } from "@/lib/client/api";
+import { api, ApiError, errorMessage, type NewProjectInput } from "@/lib/client/api";
 import { cn, formatDateTime } from "@/lib/client/format";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -107,6 +107,8 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
   const [form, setForm] = useState<NewProjectInput>(() => ({ ...EMPTY, contact: { ...EMPTY.contact, ...contactDefaults(latest?.contact, saved) } }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 참고 문서를 읽지 못해 프로젝트를 되돌렸을 때 그 파일 — 「빼기」로 고르게 한다(장부 U3)
+  const [failedRef, setFailedRef] = useState<string | null>(null);
   // 관련 문서 업로드 (선택, 여러 개): 고른 순서대로 쌓인다 — 사업계획서 갱신에서는 첫 파일이 기존 사업계획서다.
   // 바뀌는 내용(changes)·용도는 올린 문서 전부에 한 번 적용된다. 업로드 뒤 전체 자동 실행(사업만).
   const [refFiles, setRefFiles] = useState<File[]>([]);
@@ -296,9 +298,18 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
         setPhase("upload");
         // 공문·업무보고에는 research 단계가 없다 — 자동 실행을 걸 곳이 없으므로 늘 false 로 보낸다
         // (라우트도 같은 게이트를 둔다: app/api/projects/[id]/reference/route.ts:48).
-        await api.uploadReference(p.id, refFiles, isTemplate ? "" : changes, isProgram ? autoRun : false, planResearch, (done, total, name) =>
-          setProgress(done < total ? `${done + 1}/${total} ${name}` : ""),
-        );
+        try {
+          await api.uploadReference(p.id, refFiles, isTemplate ? "" : changes, isProgram ? autoRun : false, planResearch, (done, total, name) =>
+            setProgress(done < total ? `${done + 1}/${total} ${name}` : ""),
+          );
+        } catch (e) {
+          // 반쯤 만든 프로젝트를 남기지 않는다 — 남기면 다시 누를 때 같은 프로젝트가 또 생겼다(2026-11-16 실패한 공문 프로젝트 3건)
+          await api.deleteProject(p.id).catch(() => undefined);
+          const name = e instanceof ApiError ? (e.body as { fileName?: string } | undefined)?.fileName : undefined;
+          setFailedRef(name ?? null);
+          setError(`${errorMessage(e)} — 그래서 프로젝트를 만들지 않았습니다.${name ? " 이 파일을 빼고 다시 만들거나, 다른 파일(한글·워드 원본)로 바꿔 올려 주세요." : " 다시 시도해 주세요."}`);
+          return;
+        }
         // 양식 맞춰 쓰기는 단계가 하나뿐이다 — 올리자마자 시작한다(지시는 이미 받았다)
         if (isTemplate) await api.runStage(p.id, "template");
       }
@@ -769,7 +780,24 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
             ) : null}
           </div>
         </fieldset>
-        {error ? <p className="rounded bg-red-50 p-2 text-xs text-red-700">{error}</p> : null}
+        {error ? (
+          <div className="rounded bg-red-50 p-2 text-xs text-red-700">
+            <p>{error}</p>
+            {failedRef && refFiles.some((f) => f.name === failedRef) ? (
+              <button
+                type="button"
+                className="mt-1 rounded border border-red-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-red-700 hover:bg-red-100"
+                onClick={() => {
+                  setRefFiles((cur) => cur.filter((f) => f.name !== failedRef));
+                  setFailedRef(null);
+                  setError(null);
+                }}
+              >
+                「{failedRef}」 빼기
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </Dialog>
   );

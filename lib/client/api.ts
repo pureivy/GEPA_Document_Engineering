@@ -118,9 +118,15 @@ export const api = {
       fd.append("changes", changes);
       fd.append("autoRun", autoRun && i === list.length - 1 ? "1" : "0");
       fd.append("supplementalResearch", supplementalResearch ? "1" : "0");
-      const res = await fetch(`/api/projects/${encodeURIComponent(id)}/reference`, { method: "POST", body: fd, headers: { Accept: "application/json" } });
+      // 실패하면 어느 파일인지 body.fileName 에 싣는다 — 새 프로젝트 화면이 그 파일만 빼고 다시 만들게 한다
+      let res: Response;
+      try {
+        res = await fetch(`/api/projects/${encodeURIComponent(id)}/reference`, { method: "POST", body: fd, headers: { Accept: "application/json" } });
+      } catch (e) {
+        throw new ApiError(0, `${f.name}: 서버에 연결할 수 없습니다(${errorMessage(e)})`, { fileName: f.name });
+      }
       const body = (await res.json().catch(() => ({}))) as { error?: string; project?: ProjectDTO; chars?: number; truncated?: boolean };
-      if (!res.ok) throw new ApiError(res.status, body.error ?? `${res.status} ${res.statusText}`, body);
+      if (!res.ok) throw new ApiError(res.status, body.error ?? `${f.name}: ${res.status} ${res.statusText}`, { ...body, fileName: f.name });
       last = body as { project: ProjectDTO; chars: number; truncated: boolean };
     }
     onProgress?.(list.length, list.length, "");
