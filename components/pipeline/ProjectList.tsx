@@ -22,10 +22,12 @@ import { contactDefaults, PREF_PLAN_RESEARCH, saveContactPref, useBoolPref, useC
  * 폐기했다 — 목록에 없는 보고를 끼워 맞추게 되고, 실문서 없는 양식(상급기관)이 생겼다.
  * 저장값: 원페이지 = `간략`, 자동 = `자동`. 예전 값 `책자`·`상급기관`은 옛 프로젝트에만 남고 프롬프트가 그대로 읽는다.
  */
-type ReportMode = Extract<ReportForm, "간략" | "자동">;
-const REPORT_MODE_LABEL: Record<ReportMode, string> = { 간략: "원페이지(간략)", 자동: "자동" };
+type ReportMode = Extract<ReportForm, "간략" | "세부" | "자동">;
+const REPORT_MODES: readonly ReportMode[] = ["간략", "세부", "자동"];
+const REPORT_MODE_LABEL: Record<ReportMode, string> = { 간략: "원페이지(간략)", 세부: "세부(여러 쪽)", 자동: "자동" };
 const REPORT_MODE_HINT: Record<ReportMode, string> = {
   간략: "제목 띠와 □·ㅇ·- 개조식으로 본문을 한 쪽에 끝냅니다. 길지만 근거로 필요한 기준표·명세는 ☞ 참고로 뒷장에 붙입니다.",
+  세부: "원페이지와 같은 모양(제목 띠, Ⅰ → □ → ㅇ → - 이어 쓰기)으로 쪽 수 제한 없이 씁니다. 표지·목차·간지 없이 내부 세부 계획·보고에 씁니다.",
   자동: "진흥원 실제 보고서 본보기 중 지시와 대상·성격·분량이 가장 가까운 것을 골라 짜임과 분량을 따릅니다. 따라 할 문서가 있으면 지시에 \"○○ 보고처럼\"이라고 적거나 첨부하세요.",
 };
 
@@ -377,7 +379,7 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
         {kind === "report" && (
           <Field label="보고 형태" id="reportForm" required hint={REPORT_MODE_HINT[reportForm]}>
             <div className="flex flex-wrap items-center gap-2">
-              {(["간략", "자동"] as const).map((m) => (
+              {REPORT_MODES.map((m) => (
                 <label
                   key={m}
                   className={`flex cursor-pointer items-center gap-1.5 rounded border px-3 py-1.5 text-xs ${

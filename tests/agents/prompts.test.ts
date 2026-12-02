@@ -287,8 +287,8 @@ describe("report 단계 프롬프트", () => {
   });
 
   /** 2026-11-09: 1.5쪽 내용의 계획 보고가 표지·목차·간지·빈 뒷면으로 12쪽이 됐다 */
-  it("보고형태가 없으면 쓰기 전에 간략·책자를 고르게 하고, 애매하면 간략이다", () => {
-    expect(p.prompt).toContain("간략(원페이지)인가, 책자인가");
+  it("보고형태가 없으면 쓰기 전에 간략·세부·책자를 고르게 하고, 애매하면 간략이다", () => {
+    expect(p.prompt).toContain("간략(원페이지)·세부(여러 쪽)·책자 가운데");
     expect(p.prompt).toContain("애매하면 **간략**");
     expect(p.prompt).toContain("형태: 간략");
     expect(p.prompt).toContain("형태: 간략, 1쪽");
@@ -302,12 +302,25 @@ describe("report 단계 프롬프트", () => {
     expect(간략.prompt).toContain("본문을 한 쪽에 끝낸다");
     expect(간략.prompt).toContain("[한 장 넘침]");
     expect(간략.prompt).not.toContain("1~2쪽");
-    expect(간략.prompt).not.toContain("책자인가");
+    expect(간략.prompt).not.toContain("책자 가운데");
     const 책자 = buildStagePrompt({ stage: "report", project: { ...업무보고, kind: "report", contact: { ...업무보고.contact, 보고형태: "책자" } }, workspaceDir: ws });
     expect(책자.prompt).toContain("형태: 책자형으로 정해져 있다");
     const 자동 = buildStagePrompt({ stage: "report", project: { ...업무보고, kind: "report", contact: { ...업무보고.contact, 보고형태: "자동" } }, workspaceDir: ws });
-    expect(자동.prompt).toContain("간략(원페이지)인가, 책자인가");
+    expect(자동.prompt).toContain("간략(원페이지)·세부(여러 쪽)·책자 가운데");
     expect(자동.prompt).toContain("본보기 모음이 있으면");
+  });
+
+  /** 2026-11-30: 과제 넷을 담은 내부 세부 계획(내용 7쪽)이 자동 → 책자로 30쪽이 됐다 */
+  it("세부(여러 쪽)를 고르면 간략 모양·쪽 제한 없음을 싣고, 자동이면 내부 문서를 책자로 쓰지 않게 한다", () => {
+    const 세부 = buildStagePrompt({ stage: "report", project: { ...업무보고, kind: "report", contact: { ...업무보고.contact, 보고형태: "세부" } }, workspaceDir: ws });
+    expect(세부.prompt).toMatch(/^보고형태: 세부$/m);
+    expect(세부.prompt).toContain("형태: 세부(여러 쪽) 보고로 정해져 있다");
+    expect(세부.prompt).toContain("형태: 세부");
+    expect(세부.prompt).toContain("쪽 수 제한이 없다");
+    expect(세부.prompt).not.toContain("본문을 한 쪽에 끝낸다");
+    const 자동 = buildStagePrompt({ stage: "report", project: { ...업무보고, kind: "report", contact: { ...업무보고.contact, 보고형태: "자동" } }, workspaceDir: ws });
+    expect(자동.prompt).toContain("내부 계획·보고는 길어도 책자로 쓰지 않는다");
+    expect(자동.prompt).toContain("책자는 도지사·도의회·상급기관 정기 업무보고뿐이다");
   });
 
   /** 2026-11-18: 고정 참조 양식 대신 진흥원 실제 보고서 본보기 모음에서 골라 따른다 */

@@ -137,9 +137,9 @@ export interface ProjectDTO {
     /** 공문(official) 전용 — 붙인 참고 문서의 용도. 값이 있으면 reference 도 있다 */
     참고문서용도?: ReferenceRole;
     /**
-     * 업무보고(report) 전용 — 새 프로젝트 화면에서 고른 문서 형태. `간략` = 원페이지(본문 한 쪽) 보고,
+     * 업무보고(report) 전용 — 새 프로젝트 화면에서 고른 문서 형태. `간략` = 원페이지(본문 한 쪽) 보고, `세부` = 여러 쪽 개조식 내부 계획·보고,
      * `자동` = 본보기를 골라 에이전트가 정한다, `책자`·`상급기관` = 옛 프로젝트의 값.
-     * ReportMetaSchema.형태(책자|간략)와 짝이다 — `자동`은 화면에만 있는 값이다.
+     * ReportMetaSchema.형태(책자|간략|세부)와 짝이다 — `자동`은 화면에만 있는 값이다.
      */
     보고형태?: ReportForm;
     /**
@@ -236,9 +236,10 @@ export const TEMPLATE_MODES = ["고쳐 쓰기", "새로 쓰기"] as const;
 export type TemplateMode = (typeof TEMPLATE_MODES)[number];
 
 /**
- * 업무보고 형태의 저장값. 화면은 「원페이지(간략) / 자동」 두 갈래다(담당자 2026-11-18) — 원페이지 = `간략`, 자동 = `자동`
+ * 업무보고 형태의 저장값. 화면은 「원페이지(간략) / 세부(여러 쪽) / 자동」이다(2026-11-18 두 갈래, 2026-12-02 세부 더함 —
+ * 내부 세부 계획이 책자로 나가 30쪽이 됐다). 원페이지 = `간략`, 세부 = `세부`, 자동 = `자동`
  * (자동이면 본보기 모음 lib/report/examples.ts 에서 고른다). `책자`·`상급기관`(상급기관은 책자형이되 장 여섯, 2026-11-16 C안)은
  * 화면에서 더 고르지 않지만 그 값으로 만든 옛 프로젝트가 있어 남긴다.
  */
-export const REPORT_FORMS = ["간략", "책자", "상급기관", "자동"] as const;
+export const REPORT_FORMS = ["간략", "세부", "책자", "상급기관", "자동"] as const;
 export type ReportForm = (typeof REPORT_FORMS)[number];

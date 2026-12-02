@@ -190,8 +190,9 @@ export function writeReport(ctx: WriterContext, doc: ReportDoc): XmlNode[] {
   const titleBlock = doc.blocks.find((b) => b.k === "coverTitle") as Extract<Block, { k: "coverTitle" }> | undefined;
   // 앞장 스위치 셋(표지·목차표시·빈뒷면) — 기본값은 모두 켜짐이라 참고본(도지사 업무보고) 모양이 그대로 나온다.
   // 간이 보고는 끈다: 끄지 않으면 한두 쪽 내용이 표지·목차·간지와 그 뒷면 빈 쪽으로 열 쪽을 넘긴다.
-  // `형태: 간략` 은 세 스위치를 모두 끈 것으로 본다(스위치를 따로 적지 않아도 된다).
-  const brief = doc.meta.형태 === "간략";
+  // `형태: 간략`·`세부` 는 세 스위치를 모두 끈 것으로 본다(스위치를 따로 적지 않아도 된다). 세부는 간략과 모양이 같고
+  // 한 장 제한(onePage·한 장 조이기)과 쪽번호 빼기만 없다 — 그것은 export·keepPass 가 `간략` 일 때만 한다.
+  const brief = doc.meta.형태 === "간략" || doc.meta.형태 === "세부";
   const showCover = !brief && doc.meta.표지 !== false;
   const showToc = !brief && doc.meta.목차표시 !== false;
   const backPages = !brief && doc.meta.빈뒷면 !== false;
@@ -236,7 +237,7 @@ export function writeReport(ctx: WriterContext, doc: ReportDoc): XmlNode[] {
         break;
       case "chapterBand":
         if (brief) {
-          out.push(briefHeading(ctx, `${b.numeral}. ${b.title}`, 16));
+          out.push(...briefChapter(ctx, b.numeral, b.title));
           break;
         }
         // 간지는 언제나 새 쪽에서 시작한다 — 문서 첫 블록일 때만 빼고(빈 첫 쪽이 생긴다).
@@ -244,10 +245,15 @@ export function writeReport(ctx: WriterContext, doc: ReportDoc): XmlNode[] {
         out.push(...afterFrontPage(ctx, backPages)); // 참고본은 간지마다 뒷면이 빈 쪽이다
         break;
       case "sectionChip":
-        out.push(brief || inRef ? briefHeading(ctx, `□ ${b.title}`) : sectionChip(ctx, b.label, b.title));
+        // 간략 보고의 `##` 는 □ 한 줄이다 — 다만 그 절 안에 □ 줄이 또 있으면 □ 가 두 겹 쌓이므로(2026-11-30 AX 세부 계획)
+        // 「1. 제목」·「① 제목」 같은 한 단 위 머리로 낸다
+        if ((brief || inRef) && sectionHoldsBoxLines(doc.blocks, i)) out.push(briefSubhead(ctx, b.label, b.title));
+        else out.push(brief || inRef ? briefHeading(ctx, `□ ${b.title}`) : sectionChip(ctx, b.label, b.title));
         break;
       case "summaryBox":
-        out.push(...summaryBox(ctx, b, brief));
+        // 장(Ⅰ·Ⅱ…) 바로 아래 요지만 회색 상자 — 장 중간(과제별)의 요지는 왼쪽 띠 상자로 급을 낮춘다(담당자 2026-11-30:
+        // "중간중간에도 박스가 있는데 이상하다")
+        out.push(...(brief && !inRef && !followsChapter(doc.blocks, i) ? subSummaryBox(ctx, b) : summaryBox(ctx, b, brief)));
         break;
       case "para":
         if (b.role === "unitCaption") out.push(unitCaptionPara(ctx, b));
@@ -456,6 +462,92 @@ function refHead(ctx: WriterContext, b: Extract<Block, { k: "table" }>): XmlNode
       lineSpacing: 100,
     }),
   ];
+}
+
+/**
+ * 간략 보고의 장 머리(Ⅰ. 제목) — 왼쪽 남색 칸에 흰 로마 숫자, 오른쪽에 굵은 제목, 아래는 남색 굵은 줄.
+ * 예전에는 □ 소제목보다 1pt 큰 굵은 글 한 줄이라 장과 절이 눈으로 갈리지 않았다(담당자 2026-11-30).
+ */
+const CHAPTER_NO_WIDTH = 4200;
+function briefChapter(ctx: WriterContext, numeral: string, title: string): XmlNode[] {
+  const pt = 16;
+  const margin = { l: 300, r: 300, t: 250, b: 250 };
+  const navy = { type: "SOLID" as const, widthMm: 0.5, color: "#1F3864" };
+  const thick = { type: "SOLID" as const, widthMm: 0.7, color: "#1F3864" };
+  const height = margin.t + margin.b + pt * 130;
+  const cell = (text: string, col: number, width: number, c: CharSpec, align: "CENTER" | "LEFT", bf: number): CellSpec => ({
+    col,
+    borderFill: bf,
+    margin,
+    paragraphs: [
+      ctx.cellPara({
+        paraPr: ctx.reg.paraPr({ align, lineSpacing: 130 }),
+        runs: ctx.runsFor([{ t: "text", text }], c, ctx.reg.charPr(c)),
+        vertsize: pt * 100,
+        lineSpacing: 130,
+        horzsize: cellInteriorWidth(width, margin),
+      }),
+    ],
+  });
+  const titleWidth = BOX_WIDTH - CHAPTER_NO_WIDTH;
+  const tbl = table({
+    id: ctx.ids.nextShapeId(),
+    zOrder: ctx.ids.nextZOrder(),
+    cols: [CHAPTER_NO_WIDTH, titleWidth],
+    rows: [
+      {
+        height,
+        cells: [
+          cell(numeral, 0, CHAPTER_NO_WIDTH, { font: "heading", pt, color: "#FFFFFF" }, "CENTER", ctx.reg.borderFill({ l: navy, r: navy, t: navy, b: thick, fill: "#1F3864" })),
+          cell(title, 1, titleWidth, { font: "heading", pt }, "LEFT", ctx.reg.borderFill({ l: navy, r: "none", t: "none", b: thick })),
+        ],
+      },
+    ],
+    borderFill: ctx.reg.gridBorderFill(),
+    inMargin: margin,
+    outMargin: { l: 141, r: 141, t: 141, b: 141 },
+    horzRelTo: "COLUMN",
+  });
+  return [
+    ctx.para({
+      paraPr: ctx.reg.paraPr({ align: "LEFT", lineSpacing: 100, prev: 1200, next: 200, keepWithNext: true }),
+      runs: [{ charPr: ctx.reg.charPr({ font: "body", pt: 10 }), nodes: [tbl] }],
+      vertsize: height,
+      lineSpacing: 100,
+    }),
+  ];
+}
+
+/** 간략·세부 보고에서 □ 줄을 품은 `##` 머리 — 「1. 제목」(숫자 표지) 또는 「① 제목」(기호 표지), 남색 굵은 글. □ 제목(위 8pt)보다 한 단 위라 위를 18pt 띄운다(12-02: 앞 ㅇ 줄에 붙어 보였다) */
+function briefSubhead(ctx: WriterContext, label: string | null, title: string): XmlNode {
+  const pt = BRIEF_HEAD_PT + 1;
+  const text = !label ? title : /^\d+$/.test(label) ? `${label}. ${title}` : `${label} ${title}`;
+  const c: CharSpec = { font: "heading", pt, color: "#1F3864" };
+  return ctx.para({
+    paraPr: ctx.reg.paraPr({ align: "LEFT", lineSpacing: 150, prev: 1800, keepWithNext: true }),
+    runs: ctx.runsFor([{ t: "text", text }], c, ctx.reg.charPr(c)),
+    vertsize: pt * 100,
+    lineSpacing: 150,
+  });
+}
+
+/** 이 `##` 절(다음 `#`·`##` 전까지)에 □ 줄이 있는가 */
+function sectionHoldsBoxLines(blocks: Block[], i: number): boolean {
+  for (let j = i + 1; j < blocks.length; j++) {
+    const n = blocks[j];
+    if (n.k === "chapterBand" || n.k === "sectionChip" || (n.k === "table" && n.role === "refHead")) return false;
+    if (n.k === "para" && n.glyph === "□") return true;
+  }
+  return false;
+}
+
+/** 이 블록 바로 앞(빈 줄 건너)이 장 머리인가 */
+function followsChapter(blocks: Block[], i: number): boolean {
+  for (let j = i - 1; j >= 0; j--) {
+    if (blocks[j].k === "blank") continue;
+    return blocks[j].k === "chapterBand";
+  }
+  return false;
 }
 
 /** `□ 소제목`(절) — 굵은 한 줄, 다음 줄과 같은 쪽에 붙인다 */
@@ -944,6 +1036,43 @@ function summaryBox(ctx: WriterContext, b: Extract<Block, { k: "summaryBox" }>, 
   });
   const anchor = roleSpec(ctx, "tableAnchor");
   return [ctx.para({ paraPr: anchor.paraPr, runs: [{ charPr: anchor.charPr, nodes: [tbl] }], vertsize: height, lineSpacing: 100 })];
+}
+
+/**
+ * 장 중간 요지(과제별 요지) — 회색 점선 상자 대신 왼쪽 남색 띠 + 옅은 하늘색 바탕, 글머리 ◇.
+ * 장 머리 바로 아래 회색 상자와 급이 갈리게 한다.
+ */
+function subSummaryBox(ctx: WriterContext, b: Extract<Block, { k: "summaryBox" }>): XmlNode[] {
+  const pt = BRIEF_BODY_PT;
+  const margin = { l: 600, r: 400, t: 200, b: 200 };
+  const interior = cellInteriorWidth(BOX_WIDTH, margin);
+  const glyph = b.glyph && b.glyph !== "none" ? b.glyph : "◇";
+  const c: CharSpec = { font: "body", pt, bold: true, color: "#1F3864" };
+  const paraPr = ctx.reg.paraPr({ align: "JUSTIFY", lineSpacing: 140, hanging: ctx.textWidth(`${glyph} `, pt) });
+  const paras: XmlNode[] = [];
+  let lineCount = 0;
+  for (const line of joinWrappedLines(b.lines)) {
+    for (const g of splitInlinesByNewline(line).length ? splitInlinesByNewline(line) : [[]]) {
+      const inl = prefixed(`${glyph} `, g);
+      paras.push(ctx.cellPara({ paraPr, runs: ctx.runsFor(inl, c, ctx.reg.charPr(c)), vertsize: pt * 100, lineSpacing: 140, horzsize: interior }));
+      lineCount += ctx.wrapLines(inlineText(inl), pt, interior * 1.1);
+    }
+  }
+  if (!paras.length) return [];
+  const bar = { type: "SOLID" as const, widthMm: 1.5, color: "#1F3864" };
+  const bf = ctx.reg.borderFill({ l: bar, r: "none", t: "none", b: "none", fill: "#EAF0F8" });
+  const height = margin.t + margin.b + Math.round(pt * 140) * lineCount + 200;
+  const tbl = table({
+    id: ctx.ids.nextShapeId(),
+    zOrder: ctx.ids.nextZOrder(),
+    cols: [BOX_WIDTH],
+    rows: [{ height, cells: [{ col: 0, borderFill: bf, margin, paragraphs: paras }] }],
+    borderFill: ctx.reg.gridBorderFill(),
+    inMargin: margin,
+    outMargin: { l: 141, r: 141, t: 141, b: 141 },
+    horzRelTo: "COLUMN",
+  });
+  return [ctx.para({ paraPr: ctx.reg.paraPr({ align: "LEFT", lineSpacing: 100, prev: 300, next: 100, keepWithNext: true }), runs: [{ charPr: ctx.reg.charPr({ font: "body", pt: 10 }), nodes: [tbl] }], vertsize: height, lineSpacing: 100 })];
 }
 
 // ---- 본문 사다리 ---------------------------------------------------------------------------

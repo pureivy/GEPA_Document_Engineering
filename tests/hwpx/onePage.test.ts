@@ -3,6 +3,7 @@ import { parseDsl } from "../../lib/docmodel/dsl";
 import { bodyPageCount, onePageWarnings } from "../../lib/hwpx/onePage";
 import { fixableWarnings } from "../../lib/stages/runIntegration";
 import { noPageNumber } from "../../lib/hwpx/export";
+import { buildHwpx } from "../../lib/hwpx/build";
 
 /**
  * 원페이지(간략) 업무보고는 본문이 한 쪽이어야 한다 — 뒷장 「참고 N」 쪽은 세지 않는다(담당자 2026-11-18, 장부 P3).
@@ -70,5 +71,51 @@ describe("원페이지 쪽번호", () => {
   it("다른 문서는 한 쪽일 때만 뺀다", () => {
     expect(noPageNumber(doc("책자"), 1)).toBe(true);
     expect(noPageNumber(doc("책자"), 3)).toBe(false);
+  });
+});
+
+/**
+ * 세부(여러 쪽) 형태 — 2026-11-30 내부 세부 계획(내용 7쪽)이 책자로 30쪽이 됐고, 간략으로 바꾸니 한 장 넘침이 걸렸다.
+ * 간략과 같은 모양(표지·목차·간지 없음, 장은 이어 쓰는 Ⅰ 머리)이되 한 장 제한과 쪽번호 빼기가 없다.
+ */
+describe("세부(여러 쪽) 형태", () => {
+  const 세부 = (body: string) => parseDsl(`---
+family: report
+형태: 세부
+제목: 중소기업 AX 대전환 지원 계획
+부서: 경영기획실
+---
+${body}`).doc;
+  const LONG = Array.from({ length: 4 }, (_, k) => `# 과제 ${k + 1}
+## 추진배경
+● 배경 문장 ${k}
+## 주요 내용
+□ 진단
+● 기업별 진단 ${k}
+- 세부 ${k}
+`).join("");
+
+  it("한 장 넘침 경고를 내지 않고, 쪽번호는 한 쪽일 때만 뺀다", () => {
+    const d = 세부(LONG);
+    expect(onePageWarnings(d, ["1쪽 글", "2쪽 글", "3쪽 글"])).toEqual([]);
+    expect(noPageNumber(d, 3)).toBe(false);
+    expect(noPageNumber(d, 1)).toBe(true);
+  });
+
+  it("표지·목차·간지 없이 장을 Ⅰ 머리로 이어 쓰고 새 쪽을 열지 않는다", () => {
+    const built = buildHwpx(세부(LONG));
+    const x = built.sectionXml;
+    // 장 머리는 번호 칸 | 제목 칸 띠(briefChapter)
+    expect(x).toMatch(/<hp:t>Ⅰ<\/hp:t>[\s\S]*?<hp:t>과제 1<\/hp:t>/);
+    expect(x).toMatch(/<hp:t>Ⅳ<\/hp:t>[\s\S]*?<hp:t>과제 4<\/hp:t>/);
+    // 첫 문단(구역 설정) 말고는 쪽 나눔이 없다 — 책자는 표지 뒤·간지마다 새 쪽이었다
+    expect((x.match(/pageBreak="1"/g) ?? []).length).toBe(0);
+  });
+
+  it("절 안에 □ 줄이 있으면 절 머리를 「1. 제목」으로 올려 □ 가 두 겹 쌓이지 않는다", () => {
+    const x = buildHwpx(세부(LONG)).sectionXml;
+    expect(x).not.toContain("□ 주요 내용");
+    expect(x).toMatch(/[0-9]\. 주요 내용/);
+    expect(x).toContain("□ 추진배경"); // □ 줄이 없는 절은 그대로 □
   });
 });
