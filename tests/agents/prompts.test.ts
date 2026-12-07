@@ -355,6 +355,7 @@ describe("report 단계 프롬프트", () => {
     expect(p.prompt).toContain("진흥원 위키 /x/wiki");
     expect(p.prompt).toContain("/x/p1(project.json)");
     expect(p.prompt).toContain("report-types.md §4");
+    expect(p.prompt).toContain("보고받는 사람의 물음 7가지");
   });
 
   it("본보기에서 따를 점(요지 줄·흐름·일정 표기)을 구체적으로 짚는다", () => {
