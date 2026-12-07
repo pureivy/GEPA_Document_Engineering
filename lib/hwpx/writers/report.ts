@@ -1050,7 +1050,8 @@ function subSummaryBox(ctx: WriterContext, b: Extract<Block, { k: "summaryBox" }
   const margin = { l: 600, r: 400, t: 200, b: 200 };
   const interior = cellInteriorWidth(BOX_WIDTH, margin);
   const glyph = b.glyph && b.glyph !== "none" ? b.glyph : "◇";
-  const c: CharSpec = { font: "body", pt, bold: true, color: "#1F3864" };
+  // 맑은 고딕·보통 굵기(사용자 2026-12-07: "bold 하지 말고 서체는 맑은고딕으로") — 띠·바탕색이 이미 급을 가른다
+  const c: CharSpec = { font: "table", pt, color: "#1F3864" };
   const paraPr = ctx.reg.paraPr({ align: "JUSTIFY", lineSpacing: 140, hanging: ctx.textWidth(`${glyph} `, pt) });
   const paras: XmlNode[] = [];
   let lineCount = 0;
