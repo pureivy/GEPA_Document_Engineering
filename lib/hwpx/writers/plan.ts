@@ -40,7 +40,7 @@ export function planStyle(doc: PlanDoc): FamilyStyle {
     };
   }
   // 기본(GEPA) 프로필도 글꼴·크기·표 서식은 범피스 1100일차 매뉴얼을 따른다(user, 2026-09-16):
-  // □ HY헤드라인M 16, ○ 휴먼명조 15, ※/* 맑은 고딕 12, 표 맑은 고딕 + 연파랑 머리글 + 0.5mm 상·하 굵은 선, 아래 여백 10mm.
+  // □ HY헤드라인M 16, ○ 휴먼명조 15, ※/* 맑은 고딕 12, 표 맑은 고딕 + 연파랑 머리글 + (표 선은 2026-12-07 부터 모두 0.12mm·좌우 투명 — common.ts evenRules), 아래 여백 10mm.
   // 표지(결재란·사업명 상자·로고)·장 밴드·절 칩·목적 박스는 GEPA 참고 문서 모양을 유지한다.
   return {
     bodyPt: 13, // user 2026-09-16: 본문(○ - ·) 13pt (14 → 13)
@@ -96,7 +96,7 @@ export function writePlan(ctx: WriterContext, doc: PlanDoc): XmlNode[] {
         out.push(bumpis ? numberedChip(ctx, /^\d+$/.test(b.label) ? b.label : String(chipNo), b.title) : sectionChip(ctx, b.label, b.title));
         break;
       case "summaryBox":
-        out.push(bumpis ? textBox(ctx, b) : summaryBox(ctx, b));
+        out.push(bumpis ? textBox(ctx, b, fs.bodyPt) : summaryBox(ctx, b, fs.bodyPt));
         break;
       case "procedureFlow":
         out.push(...procedureFlow(ctx, b));
@@ -338,11 +338,16 @@ function sectionChip(ctx: WriterContext, label: string, title: string): XmlNode 
 
 // ---- 목적 박스 (❖ …) ----------------------------------------------------------------
 
-function summaryBox(ctx: WriterContext, b: Extract<Block, { k: "summaryBox" }>): XmlNode {
+// 요약 상자 글자는 본문과 같거나 작게(사용자 2026-12-07: 본문 13pt 에 상자 15pt 가 나왔다) — 기본 15pt 를 본문 크기로 묶는다
+function summaryBox(ctx: WriterContext, b: Extract<Block, { k: "summaryBox" }>, bodyPt: number): XmlNode {
   const width = 47907;
   const margin = { l: 510, r: 510, t: 141, b: 141 };
   const interior = cellInteriorWidth(width, margin);
-  const role = ctx.roleOr("summaryBox", { para: { align: "LEFT", lineSpacing: 160, hanging: 2048 }, char: { font: "table", pt: 15, spacing: -4, ratio: 97 } });
+  const role0 = ctx.roleOr("summaryBox", { para: { align: "LEFT", lineSpacing: 160, hanging: 2048 }, char: { font: "table", pt: 15, spacing: -4, ratio: 97 } });
+  const rolePt = ctx.reg.charPrInfo(role0.charPr)?.pt ?? 15;
+  const pt = Math.min(rolePt, bodyPt);
+  const spec = { font: "table" as const, pt, spacing: -4, ratio: 97 };
+  const role = pt === rolePt ? role0 : { ...role0, charPr: ctx.reg.charPr(spec) };
   const glyph = b.glyph === "none" ? "" : `${b.glyph ?? "❖"} `;
   const paras: XmlNode[] = [];
   let height = margin.t + margin.b;
@@ -350,8 +355,8 @@ function summaryBox(ctx: WriterContext, b: Extract<Block, { k: "summaryBox" }>):
     const groups = splitInlinesByNewline(line);
     for (const g of groups.length ? groups : [[]]) {
       const inl = glyph ? [{ t: "text" as const, text: glyph }, ...g] : g;
-      paras.push(ctx.cellPara({ paraPr: role.paraPr, runs: ctx.runsFor(inl, { font: "table", pt: 15, spacing: -4, ratio: 97 }, role.charPr), vertsize: 1500, lineSpacing: 160, horzsize: interior }));
-      height += 2400 * ctx.lineCount(inlineText(inl), 15, interior - 2048);
+      paras.push(ctx.cellPara({ paraPr: role.paraPr, runs: ctx.runsFor(inl, spec, role.charPr), vertsize: pt * 100, lineSpacing: 160, horzsize: interior }));
+      height += pt * 160 * ctx.lineCount(inlineText(inl), pt, interior - 2048);
     }
   }
   const thick = { type: "SOLID" as const, widthMm: 0.4, color: "#000000" };
@@ -439,20 +444,21 @@ function numberedChip(ctx: WriterContext, label: string, title: string): XmlNode
 }
 
 /** 글상자: 남색 이중선 상자 (매뉴얼 6p·14p) */
-function textBox(ctx: WriterContext, b: Extract<Block, { k: "summaryBox" }>): XmlNode {
+function textBox(ctx: WriterContext, b: Extract<Block, { k: "summaryBox" }>, bodyPt: number): XmlNode {
   const width = 47907;
   const margin = { l: 510, r: 510, t: 283, b: 283 };
   const interior = cellInteriorWidth(width, margin);
   const paraPr = ctx.reg.paraPr({ align: "JUSTIFY", lineSpacing: 160, hanging: 2048 });
-  const base = { font: "table" as const, pt: 15 };
+  const pt = Math.min(15, bodyPt); // 상자 글자 ≤ 본문(사용자 2026-12-07)
+  const base = { font: "table" as const, pt };
   const glyph = b.glyph === "none" ? "" : `${b.glyph ?? "◇"} `;
   const paras: XmlNode[] = [];
   let height = margin.t + margin.b;
   for (const line of b.lines) {
     for (const g of splitInlinesByNewline(line).length ? splitInlinesByNewline(line) : [[]]) {
       const inl = glyph ? [{ t: "text" as const, text: glyph }, ...g] : g;
-      paras.push(ctx.cellPara({ paraPr, runs: ctx.runsFor(inl, base), vertsize: 1500, lineSpacing: 160, horzsize: interior }));
-      height += 2400 * ctx.lineCount(inlineText(inl), 15, interior - 2048);
+      paras.push(ctx.cellPara({ paraPr, runs: ctx.runsFor(inl, base), vertsize: pt * 100, lineSpacing: 160, horzsize: interior }));
+      height += pt * 160 * ctx.lineCount(inlineText(inl), pt, interior - 2048);
     }
   }
   const dbl = { type: "DOUBLE_SLIM" as const, widthMm: 0.5, color: BUMPIS_NAVY };

@@ -49,7 +49,7 @@ describe("범정부오피스(범피스) 프로필", () => {
     expect(lead(find("- 세부내용"))).toBe(4);
   });
 
-  it("applies fonts (□ HY헤드라인M 16, ※ 맑은 고딕 12), page margins (bottom 10mm) and 0.5mm table header rules", () => {
+  it("applies fonts (□ HY헤드라인M 16, ※ 맑은 고딕 12), page margins (bottom 10mm) and even 0.12mm table rules", () => {
     // the □ run must reference a charPr with height 1600 whose hangul font is HY헤드라인M (font id 6 in the plan template? resolve by name)
     const fontIds = [...header.matchAll(/<hh:font id="(\d+)" face="([^"]+)"/g)].map((m) => [Number(m[1]), m[2]] as const);
     // hangul fontface ids come first in header.xml; several ids may carry the same face
@@ -67,7 +67,8 @@ describe("범정부오피스(범피스) 프로필", () => {
     expect(note[1]).toBe("1200");
     expect(malgunIds).toContain(Number(note[2]));
     expect(section).toMatch(/<hp:margin header="2835" footer="2835" gutter="0" left="5669" right="5669" top="4252" bottom="2835"\/>/);
-    expect(header).toContain('<hh:topBorder type="SOLID" width="0.5 mm" color="#000000"/>');
+    // 표 선은 모두 0.12mm(사용자 2026-12-07) — 범피스 프로필도 같은 규칙
+    expect(header).not.toContain('<hh:topBorder type="SOLID" width="0.5 mm" color="#000000"/>');
     expect(header).toContain('<hc:winBrush faceColor="#E6E6F5"');
     expect(header).toContain('<hh:leftBorder type="DOUBLE_SLIM" width="0.5 mm" color="#1F3864"/>');
   });

@@ -87,7 +87,7 @@ Tables:
 - `#8` 7r×5c 소요예산: 항목 47.1 | 세부항목 112.2 | 산출내역 184.8 | 금액 87.2 | 비고 44.8; last row 합계 spans 3 cols, fill `#d9d9d9`
 - `#9` 17r×6c 기관별 배정: 구분 92.3 | 총 사업비 78.9 | 사업비(88.5%) 78.9 | 운영비(2.5%) 78.9 | 수수료(9%) 78.9 | 비고 61.2; 계 row fill `#f2f2f2`
 
-Borders: header/body `0.12mm solid #808080`, outer/section rules `0.4mm` or `0.5mm solid #808080`; some tables use `double 0.5mm #000000` under the header row. Fills: header `#d9d9d9`, subtotal `#f2f2f2`, accent `#b6dde8`.
+Borders: header/body `0.12mm solid #808080`, outer/section rules `0.4mm` or `0.5mm solid #808080`; some tables use `double 0.5mm #000000` under the header row. **GEPA 생성 규칙(사용자 2026-12-07): 표 선은 모두 0.12mm(위·머리글 아래·맨 아래 포함), 바깥 좌우는 투명선. 머리글은 바탕색으로 가른다.** Fills: header `#d9d9d9`, subtotal `#f2f2f2`, accent `#b6dde8`.
 
 Fonts present (ko): 굴림, 돋움, 돋움체, 맑은 고딕, 바탕체, 양재난초체M, 한컴돋움, 함초롬돋움, 함초롬바탕, 휴먼고딕, **휴먼명조**, HY신명조, **HY중고딕**, **HY헤드라인M**, 신명 태명조, 태 가는 헤드라인T, 한양중고딕.
 
@@ -101,7 +101,7 @@ Outline:
 「2026 영양군 공공배달앱」 사업계획(안)   cover, HY울릉도B 23pt sp33% #000094
 • 사업기간/사업예산/사업대상/사업내용     cover summary, 맑은 고딕 13pt w98%, centered
 [속표지] 「…」사업계획(안)               HY헤드라인M 24pt sp−6% #3c32cd
-[목적 박스] 1×1, fill #dfe6f7, 맑은 고딕 15pt sp−4%
+[목적 박스] 1×1, fill #dfe6f7, 맑은 고딕 본문 크기 이하(GEPA 13pt) sp−4%
 Ⅰ 추진배경 및 목적
    ㅇ (추진배경) …
    ㅇ (추진목적) → - ×2
@@ -129,7 +129,9 @@ Level styles:
 |---|---|---|
 | 장 번호 셀 | HY헤드라인M 20pt bold, `#ffffff` | 셀 fill `#003366` |
 | 장 제목 셀 | HY헤드라인M 18pt | 셀 top+bottom border 0.5mm `#003366` |
-| 목적 박스 | 맑은 고딕 15pt sp−4% | 1×1 표, fill `#dfe6f7`, pad 566 HWPUNIT |
+| 목적 박스 | 맑은 고딕 본문 크기 이하(GEPA 13pt) sp−4% | 1×1 표, fill `#dfe6f7`, pad 566 HWPUNIT |
+> 요약·목적 상자 글자는 **본문과 같거나 작게** 한다(사용자 2026-12-07). 참고본의 15pt 는 본문 15pt 시절 값이다 — 본문이 13pt 면 상자도 13pt.
+
 | ㅇ | 휴먼명조 15pt | both, lead 1 space, sp_before 8pt, ls 160% → 140% |
 | - | 휴먼명조 15pt | both, lead 2–3 spaces, sp_before 6pt |
 | ※ | 한양중고딕 12pt bold | both, sp_before 8pt |
@@ -251,7 +253,7 @@ Outline:
 2026년 안동시 수출기업 역량강화 지원사업 사업계획(안)   HY헤드라인M 20pt #000094
 <사업계획 요약>  (3×3 frame) — 사업개요 / 추진일정 / 기대효과 chips (1×2, #203a7b + #d9d9d9)
 Ⅰ 추진배경 및 현황
-   [❖ 목적 박스 1×1 fill #dfe6f7, 맑은 고딕 15pt sp−4% w97%]
+   [❖ 목적 박스 1×1 fill #dfe6f7, 맑은 고딕 본문 크기 이하(GEPA 13pt) sp−4% w97%]
    □ 추진배경 → ㅇ ×5
    □ 지원현황 → ㅇ ×2  [표 6×4 구분/2023년/2024년/2025년]
 Ⅱ 사업개요 및 추진절차
@@ -364,7 +366,7 @@ Letter spacing is applied per-run to make lines fit: common values −1%, −2%,
 ```
 outer table borderfill: 0.12mm solid #000000 on all four sides (HWP default id 3/4)
 cell borders          : 0.12mm solid #000000, or 0.12mm solid #808080 for grey-ruled tables
-                        section rules 0.4mm / 0.5mm; header underline sometimes double 0.5mm
+                        section rules 0.4mm / 0.5mm; header underline sometimes double 0.5mm (생성 시엔 쓰지 않음 — 표 선은 모두 0.12mm)
 cell padding          : 141 HWPUNIT (1.41pt) for tight tables,
                         510 HWPUNIT (5.1pt) l/r + 141 t/b for text-heavy tables
 cellspacing           : 0 (198 only for the L2 chip bands)
@@ -422,7 +424,7 @@ Then the cover title paragraph, then (files 2, 5) a summary block, then the firs
 [선택] 목   차              HY헤드라인M, 점선 탭 + 페이지 번호
 
 Ⅰ 추진배경 및 목적 (또는 추진배경 및 현황 / 필요성)
-   [목적 박스 1×1 fill #dfe6f7, 맑은 고딕 15pt, ❖ 또는 ◇ 2–3줄]
+   [목적 박스 1×1 fill #dfe6f7, 맑은 고딕 본문 크기 이하, ❖ 또는 ◇ 2–3줄]
    □ 추진배경        ㅇ … (3–5)
    □ 추진목적        ㅇ … (2–3) → - …
    □ 지원현황/추진실적  ㅇ …    [표: 연도별 실적]

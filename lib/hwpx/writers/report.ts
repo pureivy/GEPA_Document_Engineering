@@ -1000,7 +1000,10 @@ function joinWrappedLines(lines: Inline[][]): Inline[][] {
 }
 
 function summaryBox(ctx: WriterContext, b: Extract<Block, { k: "summaryBox" }>, brief = false): XmlNode[] {
-  const s = roleSpec(ctx, "summary");
+  // 요약 상자 글자는 본문과 같거나 작게(사용자 2026-12-07) — 간략 보고는 본문 14pt 인데 상자가 15pt 였다
+  const s0 = roleSpec(ctx, "summary");
+  const bodyPt = brief ? BRIEF_BODY_PT : BODY_PT;
+  const s = s0.base.pt > bodyPt ? { ...s0, base: { ...s0.base, pt: bodyPt }, charPr: ctx.reg.charPr({ ...s0.base, pt: bodyPt }) } : s0;
   const interior = cellInteriorWidth(BOX_WIDTH, BOX_MARGIN);
   // 참고본 요약문에는 글머리 기호가 없다 — 사업계획서(`plan.ts:textBox`)처럼 `❖` 를 기본값으로
   // 끼우지 않는다. 작성자가 ```box 첫 줄에 기호를 적었을 때만 그대로 앞에 단다.

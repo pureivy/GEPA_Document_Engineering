@@ -368,6 +368,22 @@ export interface TableDefaults {
  * (`{table header-fill=…}`)은 여전히 앞선다 — tableLook 은 그 속성이 없을 때의 집안 양식이다.
  */
 export function tableDefaults(ctx: WriterContext, fs: FamilyStyle, b: TableBlock): TableDefaults {
+  return evenRules(tableDefaultsRaw(ctx, fs, b));
+}
+
+/**
+ * 표 선은 모두 같은 굵기(0.12mm), 바깥 왼쪽·오른쪽은 투명선 — 문서 종류·역할에 관계없이 한결같게(사용자 2026-12-07).
+ * 두세 줄짜리 표에 위아래 0.4~0.5mm 굵은 선을 두르면 오히려 이상해 보였고, 사용자가 보기 좋다고 한 표
+ * (2027 AX 권역별 포럼 요약, 회색 머리글 + 전부 0.12mm + 좌우 없음)가 이 모양이다. 실문서 183건에서도
+ * 전부 같은 가는 선이 가장 흔했다. 머리글은 굵은 선 대신 바탕색·굵은 글씨로 가른다.
+ */
+function evenRules(d: TableDefaults): TableDefaults {
+  const { headerBottomMm: _drop, ...rest } = d;
+  void _drop;
+  return { ...rest, headerTopMm: 0.12, lastBottomMm: 0.12, outerSidesNone: true };
+}
+
+function tableDefaultsRaw(ctx: WriterContext, fs: FamilyStyle, b: TableBlock): TableDefaults {
   const d = roleTableDefaults(ctx, fs, b);
   if (!fs.tableLook) return d;
   const s: TableStyle = b.style ?? {};
@@ -395,7 +411,6 @@ function roleTableDefaults(ctx: WriterContext, fs: FamilyStyle, b: TableBlock): 
     headerTopMm: rule ?? 0.12,
     lastBottomMm: rule ?? 0.12,
     outerSidesNone: true,
-    ...(rule ? { headerBottomMm: rule } : {}),
   };
   switch (b.role) {
     case "docs":
