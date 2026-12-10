@@ -93,6 +93,39 @@ describe("keepWithNext 보정", () => {
       expect(straddled).toBeGreaterThan(0); // 세트가 쪽 경계에 걸리는 경우를 실제로 시험했다
     }, 60_000); // 13가지 배치를 rhwp 로 재므로 기본 5초를 넘는다
   }
+
+  /**
+   * 2026-11-27: 제목 상자(한 행짜리 표 — 장 띠·절 칩)만 쪽 끝에 홀로 남고 본문은 다음 쪽에서 시작했다.
+   * 작성기마다 「다음 문단과 함께」를 따로 걸다 보니 책자형 업무보고의 절 칩, 정산·결과보고서의 장 띠(참고본 조각 복제)에서 빠졌다.
+   * 정산·결과보고서의 장 띠는 늘 새 쪽에서 시작하므로 걸리지 않는다. 채움 줄 수를 바꿔 제목 상자가 쪽 경계에 걸리는 모든 자리에서 상자와 첫 본문이 한 쪽에 있는지 본다.
+   */
+  const BOXES: Array<{ name: string; head: string; fill: (i: number) => string; box: string; range: [number, number] }> = [
+    {
+      name: "책자형 업무보고 절 칩(##)",
+      head: `---\nfamily: report\n제목: 실험\n표지: false\n목차표시: false\n빈뒷면: false\n---\n# 개요\n## 앞절\n`,
+      fill: (i) => `□ 채움 문장 ${i} 입니다 채움 문장 입니다\n`,
+      box: `## 상자제목 사업 개요\n□ 상자본문 첫 줄입니다\n`,
+      range: [14, 34],
+    },
+  ];
+  for (const c of BOXES) {
+    it(`제목 상자만 쪽 끝에 남지 않는다: ${c.name}`, async () => {
+      let straddled = 0;
+      for (let n = c.range[0]; n <= c.range[1]; n++) {
+        let s = c.head;
+        for (let i = 0; i < n; i++) s += c.fill(i);
+        s += c.box;
+        const built = buildHwpx(parseDsl(s).doc);
+        const before = [await pageOfPara(built.bytes, "상자제목", built.sectionXml, true), await pageOfPara(built.bytes, "상자본문", built.sectionXml, true)];
+        if (before[0] === before[1]) continue;
+        straddled++;
+        const kept = await applyKeepWithNext(built.bytes);
+        const after = [await pageOfPara(kept.bytes, "상자제목", kept.sectionXml, true), await pageOfPara(kept.bytes, "상자본문", kept.sectionXml, true)];
+        expect(after[0], `채움 ${n}줄: 상자 ${after[0]}쪽 / 본문 ${after[1]}쪽`).toBe(after[1]);
+      }
+      expect(straddled).toBeGreaterThan(0);
+    }, 120_000);
+  }
 });
 
 /**

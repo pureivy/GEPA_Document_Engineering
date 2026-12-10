@@ -571,7 +571,7 @@ export function StageRunner({ projectId, stage, kind, stages: stagesProp, defaul
           {isResearch ? (
             <div className="flex h-full items-center justify-center bg-slate-100 p-6 text-center text-xs text-slate-500">{stage === "ledger" ? "정산자료 단계는 렌더가 없습니다. 원장의 숫자는 결과보고서·정산보고서·공문의 정산 표로 자동으로 들어갑니다." : stage === "analysis" ? "성과 분석 단계는 렌더가 없습니다. 메모를 검토하고 고칠 곳은 ‘이어서 수정 요청’으로 지시하세요 — 결과보고서는 이 메모로 씁니다. 차년도 반영사항은 내년 사업계획서 자료로 내려받아 쓸 수 있습니다." : "조사 단계는 렌더가 없습니다. 노트는 다음 단계(사업계획서)의 입력으로 쓰입니다."}</div>
           ) : (
-            <RenderPane projectId={projectId} stage={stage} refreshKey={refreshKey} running={running} hasDoc={!!doc} />
+            <RenderPane projectId={projectId} stage={stage} refreshKey={refreshKey} running={running} hasDoc={!!doc} onFixWarnings={(instruction) => void start({ resume: true, instruction })} fixDisabled={busy} />
           )}
         </Panel>
       </Group>

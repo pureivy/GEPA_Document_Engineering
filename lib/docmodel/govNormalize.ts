@@ -5,7 +5,8 @@
  * outcome are done here; judgement calls stay with the reviewer / lint warnings.
  *
  * Text (DSL) fixes (every line, fenced box/flow blocks included):
- *   - 물결표 앞뒤 공백 제거:           `4. 23. ~ 6. 15.` → `4. 23.~6. 15.`
+ *   - 기간(날짜·시각)의 물결표는 앞뒤 한 칸: `2026. 11. 11.(수)~12. 31.(목)` → `2026. 11. 11.(수) ~ 12. 31.(목)`, `13:00~15:00` → `13:00 ~ 15:00`
+ *     (담당자 2026-11-18: "기간은 항상 이렇게" — 편람의 「앞뒤 붙임」보다 앞선다). 수 범위(`1~2개사`)는 붙인다.
  *   - 날짜 0 제거:                      `2026. 07. 01.` → `2026. 7. 1.`
  *   - 요일 앞 마침표 보충:             `2026. 7. 14(화)` → `2026. 7. 14.(화)`
  *   - 붙은 날짜 띄우기:                 `2026.7.14.` → `2026. 7. 14.`
@@ -14,6 +15,7 @@
  *   - 원장 자리표시자:                  `원장 ○○○` / `○○○ 원장` → 실제 원장 성명
  *   - 같은 글자 수 머리말 붙여 쓰기:   `- (서 류 심 사)` `- (현 장 실 사)` → `- (서류심사)` `- (현장실사)`
  *   - 표 연도 열 자릿점 빼기:           `| 1,982 |` → `| 1982 |` (머리칸이 설립연도·사업연도 등인 열만)
+ *   - 겹말·고압 표현:                  `2월달` → `2월`, `새로 신설` → `신설`, `반드시 필요` → `필요`, `필히` → `반드시`, `협조 요망` → `협조 바람`
  * Meta (press) fixes: 담당부서 → 실·단 정식 명칭, 책임자 비어 있으면 조직표의 책임자.
  */
 import type { DocModel } from "./schema";
@@ -31,6 +33,23 @@ function countReplace(text: string, re: RegExp, repl: string | ((...m: string[])
     return typeof repl === "string" ? (args[0] as string).replace(re, repl) : repl(...(args as string[]));
   });
   if (n) changes.push({ rule, count: n });
+  return out;
+}
+
+/** 기간의 앞쪽 끝(날짜 마침표·요일 괄호·시각) — 물결표 뒤가 숫자면 기간이다 */
+const OTHER_TILDE = /(\S)( *)~( *)(?=\S)/g;
+
+/** 물결표 — 기간은 「 ~ 」, 그 밖(수 범위)은 붙인다. 실제로 바뀐 곳만 센다 */
+export function normalizeTilde(t: string, changes: NormalizeChange[]): string {
+  let n = 0;
+  const out = t.replace(OTHER_TILDE, (m: string, a: string, sp1: string, sp2: string, at: number, whole: string) => {
+    const head = whole.slice(Math.max(0, at - 4), at + 1);
+    const isPeriod = /(\d\.|\([월화수목금토일]\)|\d:\d{2})$/.test(head) && /^[\d'’]/.test(whole.slice(at + m.length));
+    const want = isPeriod ? `${a} ~ ` : `${a}~`;
+    if (want !== m) n++;
+    return want;
+  });
+  if (n) changes.push({ rule: "물결표", count: n });
   return out;
 }
 
@@ -181,16 +200,39 @@ function normalizeLine(line: string, changes: NormalizeChange[]): string {
   t = countReplace(t, /(?<=(?:^|[~\s(])\d{1,2}\. )0(\d)(?=[.(\s]|$)/g, (_m, d) => d, "날짜 0 생략", changes);
   // 요일 앞 마침표: 2026. 7. 14(화) → 2026. 7. 14.(화)
   t = countReplace(t, /((?:19|20)\d{2}|’\d{2})\. (\d{1,2})\. (\d{1,2})(\(\S)/g, (_m, y, mo, d, rest) => `${y}. ${mo}. ${d}.${rest}`, "날짜 마침표", changes);
-  // 물결표: 앞뒤 공백 제거 (` ~ `, ` ~`, `~ `)
-  t = countReplace(t, /(\S)(?: ~ | ~|~ )(?=\S)/g, (_m, a) => `${a}~`, "물결표", changes);
+  t = normalizeTilde(t, changes);
   // 쌍점: 앞 공백 제거 (라벨: 값) — but not inside times like 18 : 00 (rare) or URLs
   t = countReplace(t, /([가-힣A-Za-z)\]]) :(?=\s)/g, (_m, a) => `${a}:`, "쌍점", changes);
   // 끝. 앞 두 타
   t = countReplace(t, /(\S)(?: {0,1}| {3,})끝\.\s*$/g, (_m, a) => `${a}  끝.`, "끝 표시 간격", changes);
   // 원장 자리표시자
   t = countReplace(t, /원장 ○{2,3}|○{2,3} 원장/g, (m) => (m.startsWith("원장") ? `원장 ${ORG_DIRECTOR}` : `${ORG_DIRECTOR} 원장`), "원장 성명", changes);
+  for (const [re, to] of REDUNDANT) t = countReplace(t, re, to, "겹말·고압 표현", changes);
   return t;
 }
+
+/**
+ * 겹말·잉여·고압 표현 — 고쳐 쓸 말이 하나로 정해지는 것만 저장할 때 바로 고친다(에이전트가 다시 쓸 시간이 들지 않게).
+ * 출처: 2025 개정 공문서 작성법(박종덕) 3장, 담당자 2026-11-18 지침서. 뜻이 갈릴 수 있는 것(「기간 동안」 등)은 넣지 않는다.
+ */
+const REDUNDANT: [RegExp, string | ((...m: string[]) => string)][] = [
+  [/(\d{1,2})월달/g, "$1월"],
+  [/매\s?(\d+)년마다/g, "$1년마다"],
+  [/월요일 날|화요일 날|수요일 날|목요일 날|금요일 날|토요일 날|일요일 날/g, (m) => m.replace(" 날", "")],
+  // 앞뒤 보기((?=)(?<=))가 있는 규칙은 함수로 — countReplace 는 글 바꾸기를 맞은 조각에만 다시 돌려 앞뒤를 못 본다
+  [/반드시 필요(?=하|함|$|[\s,.)])/g, () => "필요"],
+  [/새로 신설/g, "신설"],
+  [/미리 예측/g, "예측"],
+  [/미리 예약/g, "예약"],
+  [/다시 재개/g, "재개"],
+  [/함께 동참/g, "동참"],
+  [/과반수 이상/g, "과반수"],
+  [/가장 중요한 것 중의 하나/g, "중요한 것 중의 하나"],
+  [/수입해서 들여오/g, "수입하"],
+  [/필히(?=\s)/g, () => "반드시"],
+  [/(?<=\S)\s?요망(?=$|[\s.,)])/g, () => " 바람"],
+  [/출입 엄금/g, "출입 금지"],
+];
 
 /**
  * `-` 항목 아래 `·` 항목이 하나뿐이면 위 줄 끝에 ", " 로 이어 쓴다 — 편람: 항목이 하나뿐이면 항목 기호를 붙이지 않는다

@@ -3,7 +3,7 @@
  * Pure `fetch`; no server imports (this file is bundled into the client).
  */
 import type { DocModel } from "@/lib/docmodel/schema";
-import type { ExportReportDTO, FundingType, ProjectDTO, RunDTO, Stage } from "@/lib/contracts";
+import type { ExportReportDTO, FundingType, ProjectDTO, RunDTO, Stage, TemplateMode } from "@/lib/contracts";
 import type { ProjectKind } from "@/lib/kinds";
 
 export class ApiError extends Error {
@@ -118,9 +118,15 @@ export const api = {
       fd.append("changes", changes);
       fd.append("autoRun", autoRun && i === list.length - 1 ? "1" : "0");
       fd.append("supplementalResearch", supplementalResearch ? "1" : "0");
-      const res = await fetch(`/api/projects/${encodeURIComponent(id)}/reference`, { method: "POST", body: fd, headers: { Accept: "application/json" } });
+      // 실패하면 어느 파일인지 body.fileName 에 싣는다 — 새 프로젝트 화면이 그 파일만 빼고 다시 만들게 한다
+      let res: Response;
+      try {
+        res = await fetch(`/api/projects/${encodeURIComponent(id)}/reference`, { method: "POST", body: fd, headers: { Accept: "application/json" } });
+      } catch (e) {
+        throw new ApiError(0, `${f.name}: 서버에 연결할 수 없습니다(${errorMessage(e)})`, { fileName: f.name });
+      }
       const body = (await res.json().catch(() => ({}))) as { error?: string; project?: ProjectDTO; chars?: number; truncated?: boolean };
-      if (!res.ok) throw new ApiError(res.status, body.error ?? `${res.status} ${res.statusText}`, body);
+      if (!res.ok) throw new ApiError(res.status, body.error ?? `${f.name}: ${res.status} ${res.statusText}`, { ...body, fileName: f.name });
       last = body as { project: ProjectDTO; chars: number; truncated: boolean };
     }
     onProgress?.(list.length, list.length, "");
@@ -159,8 +165,8 @@ export const api = {
   listMaterials: (id: string, box: MaterialBoxDTO = "materials") => request<{ materials: MaterialDTO[] }>(`/api/projects/${encodeURIComponent(id)}/materials${boxQuery(box, "?")}`),
   deleteMaterial: (id: string, name: string, box: MaterialBoxDTO = "materials") =>
     request<{ materials: MaterialDTO[] }>(`/api/projects/${encodeURIComponent(id)}/materials?name=${encodeURIComponent(name)}${boxQuery(box, "&")}`, { method: "DELETE" }),
-  /** 프로젝트 설정 바꾸기 — 지금은 결과·정산의 사업 구분(수탁|자체)만 */
-  updateProject: (id: string, patch: { 사업구분: FundingType }) =>
+  /** 프로젝트 설정 바꾸기 — 결과·정산의 사업 구분(수탁|자체), 양식 맞춰 쓰기의 쓰임(고쳐 쓰기|새로 쓰기) */
+  updateProject: (id: string, patch: { 사업구분: FundingType } | { 양식쓰임: TemplateMode }) =>
     request<{ project: ProjectDTO }>(`/api/projects/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }).then((r) => r.project),
   deleteProject: (id: string) => request<{ ok: true; id: string }>(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
@@ -187,6 +193,12 @@ export const api = {
   putDoc: (projectId: string, stage: Stage, doc: DocModel) => request<{ version: number }>(`${stageBase(projectId, stage)}/doc`, { method: "PUT", body: JSON.stringify({ doc }) }),
 
   // export / render / download
+  /** 올린 참고 문서 하나를 뺀다 */
+  removeReference: (id: string, name: string) =>
+    request<{ project: ProjectDTO; removed: string }>(`/api/projects/${encodeURIComponent(id)}/reference?name=${encodeURIComponent(name)}`, { method: "DELETE" }),
+  /** 양식 맞춰 쓰기: 바뀐 곳 표·지시와 답 기록·파일 이름 */
+  getTemplate: (projectId: string) =>
+    request<{ template: string | null; references: string[]; changes: string | null; dialog: { at: string; role: "user" | "assistant"; text: string }[] }>(`/api/projects/${encodeURIComponent(projectId)}/template`),
   exportStage: (projectId: string, stage: Stage) => request<ExportReportDTO>(`${stageBase(projectId, stage)}/export`, { method: "POST" }),
   renderManifest: (projectId: string, stage: Stage) => request<{ pages: number; hash: string }>(`${stageBase(projectId, stage)}/render/manifest`),
   /** page index is 0-based (docs/architecture.md M4: "page 0 SVG") */

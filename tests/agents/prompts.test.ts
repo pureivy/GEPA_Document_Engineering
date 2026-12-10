@@ -287,8 +287,8 @@ describe("report 단계 프롬프트", () => {
   });
 
   /** 2026-11-09: 1.5쪽 내용의 계획 보고가 표지·목차·간지·빈 뒷면으로 12쪽이 됐다 */
-  it("보고형태가 없으면 쓰기 전에 간략·책자를 고르게 하고, 애매하면 간략이다", () => {
-    expect(p.prompt).toContain("간략인가, 책자인가");
+  it("보고형태가 없으면 쓰기 전에 간략·세부·책자를 고르게 하고, 애매하면 간략이다", () => {
+    expect(p.prompt).toContain("간략(원페이지)·세부(여러 쪽)·책자 가운데");
     expect(p.prompt).toContain("애매하면 **간략**");
     expect(p.prompt).toContain("형태: 간략");
     expect(p.prompt).toContain("형태: 간략, 1쪽");
@@ -297,12 +297,72 @@ describe("report 단계 프롬프트", () => {
   it("새 프로젝트 화면에서 고른 보고형태를 싣고 그대로 따르게 한다", () => {
     const 간략 = buildStagePrompt({ stage: "report", project: { ...업무보고, kind: "report", contact: { ...업무보고.contact, 보고형태: "간략" } }, workspaceDir: ws });
     expect(간략.prompt).toMatch(/^보고형태: 간략$/m);
-    expect(간략.prompt).toContain("형태: 간략 보고로 정해져 있다");
-    expect(간략.prompt).not.toContain("간략인가, 책자인가");
+    expect(간략.prompt).toContain("형태: 원페이지(간략) 보고로 정해져 있다");
+    // 원페이지 = 본문 한 쪽(2026-11-18). 넘치면 [한 장 넘침] 경고로 되돌아온다
+    expect(간략.prompt).toContain("본문을 한 쪽에 끝낸다");
+    expect(간략.prompt).toContain("[한 장 넘침]");
+    expect(간략.prompt).not.toContain("1~2쪽");
+    expect(간략.prompt).not.toContain("책자 가운데");
     const 책자 = buildStagePrompt({ stage: "report", project: { ...업무보고, kind: "report", contact: { ...업무보고.contact, 보고형태: "책자" } }, workspaceDir: ws });
     expect(책자.prompt).toContain("형태: 책자형으로 정해져 있다");
     const 자동 = buildStagePrompt({ stage: "report", project: { ...업무보고, kind: "report", contact: { ...업무보고.contact, 보고형태: "자동" } }, workspaceDir: ws });
-    expect(자동.prompt).toContain("간략인가, 책자인가");
+    expect(자동.prompt).toContain("간략(원페이지)·세부(여러 쪽)·책자 가운데");
+    expect(자동.prompt).toContain("본보기 모음이 있으면");
+  });
+
+  /** 2026-11-30: 과제 넷을 담은 내부 세부 계획(내용 7쪽)이 자동 → 책자로 30쪽이 됐다 */
+  it("세부(여러 쪽)를 고르면 간략 모양·쪽 제한 없음을 싣고, 자동이면 내부 문서를 책자로 쓰지 않게 한다", () => {
+    const 세부 = buildStagePrompt({ stage: "report", project: { ...업무보고, kind: "report", contact: { ...업무보고.contact, 보고형태: "세부" } }, workspaceDir: ws });
+    expect(세부.prompt).toMatch(/^보고형태: 세부$/m);
+    expect(세부.prompt).toContain("형태: 세부(여러 쪽) 보고로 정해져 있다");
+    expect(세부.prompt).toContain("형태: 세부");
+    expect(세부.prompt).toContain("쪽 수 제한이 없다");
+    expect(세부.prompt).not.toContain("본문을 한 쪽에 끝낸다");
+    const 자동 = buildStagePrompt({ stage: "report", project: { ...업무보고, kind: "report", contact: { ...업무보고.contact, 보고형태: "자동" } }, workspaceDir: ws });
+    expect(자동.prompt).toContain("내부 계획·보고는 길어도 책자로 쓰지 않는다");
+    expect(자동.prompt).toContain("책자는 도지사·도의회·상급기관 정기 업무보고뿐이다");
+  });
+
+  /** 2026-11-18: 고정 참조 양식 대신 진흥원 실제 보고서 본보기 모음에서 골라 따른다 */
+  it("본보기 모음이 있으면 catalog 를 먼저 읽고 고르게 하되, 수치·문장은 가져오지 않게 한다", () => {
+    const 자동 = buildStagePrompt({ stage: "report", project: { ...업무보고, kind: "report", contact: { ...업무보고.contact, 보고형태: "자동" } }, workspaceDir: ws, examplesDir: "/x/report-examples" });
+    expect(자동.prompt).toContain("/x/report-examples/catalog.md");
+    expect(자동.prompt).toContain("대상");
+    expect(자동.prompt).toContain("[본보기 문장]");
+    expect(자동.prompt).toContain("본보기: ");
+    const 없음 = buildStagePrompt({ stage: "report", project: { ...업무보고, kind: "report" }, workspaceDir: ws });
+    expect(없음.prompt).not.toContain("catalog.md");
+  });
+
+  /** 2026-11-18 실시험: 계획안 프로젝트에 예산·업체가 있었는데 업무보고가 [확인필요] 로 비웠다 */
+  it("같은 일의 이전 프로젝트가 있으면 경로·읽을 파일을 싣고 위키보다 먼저 읽게 한다", () => {
+    const p = buildStagePrompt({
+      stage: "report",
+      project: { ...업무보고, kind: "report" },
+      workspaceDir: ws,
+      relatedProjects: [{ title: "2027년 주요사업 안내책자 제작", kind: "report", createdAt: "2026-11-09T02:19:35Z", dir: "/x/p1", files: ["project.json", "report/draft.dsl.md"] }],
+    });
+    expect(p.prompt).toContain("「2027년 주요사업 안내책자 제작」(업무보고, 2026-11-09) /x/p1");
+    expect(p.prompt).toContain("읽을 파일: project.json, report/draft.dsl.md");
+    expect(p.prompt.indexOf("같은 일의 이전 프로젝트")).toBeGreaterThan(-1);
+    const 없음 = buildStagePrompt({ stage: "report", project: { ...업무보고, kind: "report" }, workspaceDir: ws });
+    expect(없음.prompt).not.toContain("같은 일의 이전 프로젝트");
+  });
+
+  /** 2026-11-18 시험: 검토가 녹취만 보고 위키에서 온 수치를 「지어낸 수치」로 짚었다 */
+  it("업무보고 검토는 작성 때와 같은 위키·이전 프로젝트를 대조 자료로 받고 점검표를 쓴다", () => {
+    const p = buildStagePrompt({ stage: "review", reviewTarget: "report", project: { ...업무보고, kind: "report" }, workspaceDir: ws, wikiDir: "/x/wiki", relatedProjects: [{ title: "이전", kind: "report", dir: "/x/p1", files: ["project.json"] }] });
+    expect(p.prompt).toContain("진흥원 위키 /x/wiki");
+    expect(p.prompt).toContain("/x/p1(project.json)");
+    expect(p.prompt).toContain("report-types.md §4");
+    expect(p.prompt).toContain("보고받는 사람의 물음 7가지");
+  });
+
+  it("본보기에서 따를 점(요지 줄·흐름·일정 표기)을 구체적으로 짚는다", () => {
+    const p = buildStagePrompt({ stage: "report", project: { ...업무보고, kind: "report" }, workspaceDir: ws, examplesDir: "/x/report-examples" });
+    expect(p.prompt).toContain("따를 점 셋");
+    expect(p.prompt).toContain("❖");
+    expect(p.prompt).toContain("표 머리줄에 `[확인필요]` 를 넣지 않는다");
   });
 
   /** 2026-11-16 C안: 기본 책자형은 참고본 세 장, 「상급기관 보고」를 고르면 여섯 장 */

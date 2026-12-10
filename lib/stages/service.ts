@@ -16,9 +16,11 @@ import { computeLedger } from "../closeout/ledger";
 import { sourceAmounts, unledgeredWarnings } from "../closeout/amountCheck";
 import { materialsDir, type MaterialBox } from "../closeout/materials";
 import { priorCopyWarnings } from "../closeout/priorCopy";
+import { exampleCopyWarnings, exampleTexts, examplesDir } from "../report/examples";
 import { exportStageDoc, ensureRendered, readExportReport, readPageSvg } from "../hwpx/export";
 import type { ExportReportDTO, Stage } from "../contracts";
 import { db, schema } from "../db/client";
+import { ensureTemplateResult } from "../template/store";
 import { desc, and, eq } from "drizzle-orm";
 
 const CLOSEOUT_DOC_STAGES = new Set<string>(["result", "settlement", "submit"]);
@@ -179,6 +181,12 @@ function priorCopyStageWarnings(projectId: string, stage: Stage, doc: DocModel):
   return priorCopyWarnings(toDsl(doc), materialTexts(projectId, "prior"));
 }
 
+/** 업무보고가 본보기 보고서의 문장을 그대로 옮겼는지(lib/report/examples.ts) — 본보기는 짜임·분량·어투만 따른다 */
+function exampleCopyStageWarnings(stage: Stage, doc: DocModel): string[] {
+  if (stage !== "report") return [];
+  return exampleCopyWarnings(toDsl(doc), exampleTexts(examplesDir(dataDir())));
+}
+
 /** 올린 자료를 옮긴 글(materials/text/*.md) — 자료에 그대로 적힌 금액은 금액 대조에서 뺀다 */
 function materialTexts(projectId: string, box: MaterialBox = "materials"): string[] {
   const dir = join(materialsDir(projectId, box), "text");
@@ -187,10 +195,17 @@ function materialTexts(projectId: string, box: MaterialBox = "materials"): strin
 }
 
 export async function exportStage(projectId: string, stage: Stage): Promise<ExportReportDTO | null> {
+  // 양식 맞춰 쓰기에는 DocModel 이 없다 — 원본 양식 + 고칠 목록으로 만든 out.hwpx 가 결과다(lib/template/store.ts)
+  if (stage === "template") {
+    const r = await ensureTemplateResult(projectDir(projectId));
+    if (!r) return null;
+    await ensureRendered(stageDir(projectId, stage));
+    return r.report;
+  }
   const doc = readStageDoc(projectId, stage);
   if (!doc) return null;
   // 사진 대지(```photos)의 그림은 프로젝트 작업 폴더에서 읽는다
-  const { report } = await exportStageDoc(stageDir(projectId, stage), doc, { assets: (src) => resolveAsset(projectId, src) }, [...ledgerAmountWarnings(projectId, stage, doc), ...priorCopyStageWarnings(projectId, stage, doc)]);
+  const { report } = await exportStageDoc(stageDir(projectId, stage), doc, { assets: (src) => resolveAsset(projectId, src) }, [...ledgerAmountWarnings(projectId, stage, doc), ...priorCopyStageWarnings(projectId, stage, doc), ...exampleCopyStageWarnings(stage, doc)]);
   await ensureRendered(stageDir(projectId, stage));
   return report;
 }

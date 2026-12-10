@@ -1,5 +1,5 @@
 /** Block handlers shared by all families: paragraphs, blanks, page breaks, images, generic tables. */
-import { childrenNamed, findAll, textOf, type XmlNode } from "../xml";
+import { findAll, textOf, type XmlNode } from "../xml";
 import type { WriterContext } from "./context";
 import type { Block, Cell, Inline, ParaRole, TableStyle, Row, Family } from "../../docmodel/schema";
 import { inlineText } from "../../docmodel/schema";
@@ -368,6 +368,22 @@ export interface TableDefaults {
  * (`{table header-fill=…}`)은 여전히 앞선다 — tableLook 은 그 속성이 없을 때의 집안 양식이다.
  */
 export function tableDefaults(ctx: WriterContext, fs: FamilyStyle, b: TableBlock): TableDefaults {
+  return evenRules(tableDefaultsRaw(ctx, fs, b));
+}
+
+/**
+ * 표 선은 모두 같은 굵기(0.12mm), 바깥 왼쪽·오른쪽은 투명선 — 문서 종류·역할에 관계없이 한결같게(사용자 2026-12-07).
+ * 두세 줄짜리 표에 위아래 0.4~0.5mm 굵은 선을 두르면 오히려 이상해 보였고, 사용자가 보기 좋다고 한 표
+ * (2027 AX 권역별 포럼 요약, 회색 머리글 + 전부 0.12mm + 좌우 없음)가 이 모양이다. 실문서 183건에서도
+ * 전부 같은 가는 선이 가장 흔했다. 머리글은 굵은 선 대신 바탕색·굵은 글씨로 가른다.
+ */
+function evenRules(d: TableDefaults): TableDefaults {
+  const { headerBottomMm: _drop, ...rest } = d;
+  void _drop;
+  return { ...rest, headerTopMm: 0.12, lastBottomMm: 0.12, outerSidesNone: true };
+}
+
+function tableDefaultsRaw(ctx: WriterContext, fs: FamilyStyle, b: TableBlock): TableDefaults {
   const d = roleTableDefaults(ctx, fs, b);
   if (!fs.tableLook) return d;
   const s: TableStyle = b.style ?? {};
@@ -395,7 +411,6 @@ function roleTableDefaults(ctx: WriterContext, fs: FamilyStyle, b: TableBlock): 
     headerTopMm: rule ?? 0.12,
     lastBottomMm: rule ?? 0.12,
     outerSidesNone: true,
-    ...(rule ? { headerBottomMm: rule } : {}),
   };
   switch (b.role) {
     case "docs":
@@ -515,7 +530,8 @@ export function emitTable(ctx: WriterContext, fs: FamilyStyle, b: TableBlock): X
     const scale = target / sum;
     cols = raw.map((w) => Math.round(w * scale));
   }
-  const margin = d.padding === "tight" ? { l: 141, r: 141, t: 141, b: 141 } : { l: 510, r: 510, t: 141, b: 141 };
+  // 추진절차 표는 단계 칸이 좁아(본문 폭의 1/5 남짓) 칸 여백을 좁게 — 넓으면 「기업선정 및 통보」가 세 줄로 꺾였다
+  const margin = d.padding === "tight" || b.role === "flowDiagram" ? { l: 141, r: 141, t: 141, b: 141 } : { l: 510, r: 510, t: 141, b: 141 };
   if (!(b.widthsPt && b.widthsPt.length === colCount)) cols = autoColumnWidths(ctx, b, grid, colCount, target, margin, d);
   // 짧은 머리글(빈칸 없는 6자 이하, 예: "연번")이 칸보다 넓으면 "연/번"으로 꺾인다 — 그 칸을 넓히고
   // 늘어난 만큼 가장 넓은 칸에서 덜어 표 전체 폭은 그대로 둔다(담당자 2026-10-06)
@@ -566,6 +582,7 @@ export function emitTable(ctx: WriterContext, fs: FamilyStyle, b: TableBlock): X
       });
     });
   }
+  const flow = flowColumns(b.role, grid, colCount);
   const rowSpecs: RowSpec[] = [];
   const rowHeights: number[] = b.rows.map(() => 0);
   const cellSpecs: CellSpec[][] = b.rows.map(() => []);
@@ -586,18 +603,27 @@ export function emitTable(ctx: WriterContext, fs: FamilyStyle, b: TableBlock): X
       const t: SideSpec = d.frame === "none" ? "none" : ri === 0 ? side(d.headerTopMm) : ri === headerRows && headerRows > 0 && d.headerBottomMm ? side(d.headerBottomMm) : side(0.12);
       const bt: SideSpec = d.frame === "none" ? "none" : isLast ? side(d.lastBottomMm) : ri + rs === headerRows && d.headerBottomMm ? side(d.headerBottomMm) : side(0.12);
       const custom = c.borders;
-      const fill = c.fill ?? (isHeader ? d.headerFill : isTotal ? d.totalFill : b.role === "evalCriteria" ? "#FFFFFF" : null);
+      // 추진 일정 막대: schedule 표의 칸에 「■」 하나만 적으면 글자 대신 칸을 칠한다(`■ | < | <` 로 합치면 한 막대).
+      // 월 칸에 글을 적던 월별 일정표는 글 길이만큼 행 높이가 들쭉날쭉했다(담당자 2026-11-30)
+      const scheduleBar = b.role === "schedule" && !isHeader && inlineText(c.inlines).trim() === "■";
+      const fill = scheduleBar ? SCHEDULE_BAR_FILL : c.fill ?? (isHeader ? d.headerFill : isTotal ? d.totalFill : b.role === "evalCriteria" ? "#FFFFFF" : null);
+      // 추진절차(flowDiagram): 단계 칸은 위아래 선만, 화살표 칸은 선 없이 「»」(flowCellBorders)
+      const fb = flow ? flowCellBorders(flow, ci, ri, rs, lastRow, isHeader) : undefined;
       const bf = ctx.reg.borderFill({
-        l: custom?.l ? toSide(custom.l) : l,
-        r: custom?.r ? toSide(custom.r) : r,
-        t: custom?.t ? toSide(custom.t) : t,
-        b: custom?.b ? toSide(custom.b) : bt,
-        fill,
+        l: custom?.l ? toSide(custom.l) : fb ? fb.l : l,
+        r: custom?.r ? toSide(custom.r) : fb ? fb.r : r,
+        t: custom?.t ? toSide(custom.t) : fb ? fb.t : t,
+        b: custom?.b ? toSide(custom.b) : fb ? fb.b : bt,
+        fill: fb ? (c.fill ?? fb.fill) : fill,
       });
       // text
       const pt = isHeader ? d.headerFontPt : d.fontPt;
-      const bold = c.bold ?? isHeader;
-      const text = inlineText(c.inlines);
+      const arrowCell = !!flow?.arrow[ci];
+      const bold = c.bold ?? (isHeader || arrowCell);
+      // 화살표 칸: 비었으면 가운데 행에만 「»」, 실문서 표본의 〔그림〕(그림 화살표 자리)도 「»」로
+      const arrowText = arrowCell ? flowArrowText(inlineText(c.inlines), ri, b.rows.length) : undefined;
+      const inl: Inline[] = arrowText === undefined ? c.inlines : arrowText ? [{ t: "text", text: arrowText }] : [];
+      const text = scheduleBar ? "" : inlineText(inl);
       // first (구분) column is always centred (user 2026-09-16); other body cells centre when short, justify when long
       const zeroDash = /^\s*[-–—]\s*$/.test(text) && amountCol[ci];
       const numeric = !!fs.numericRight && !isHeader && ci > 0 && (isAmount(text) || zeroDash);
@@ -610,7 +636,7 @@ export function emitTable(ctx: WriterContext, fs: FamilyStyle, b: TableBlock): X
       const base: CharSpec = { font: fs.tableFont ?? "table", pt, bold };
       // paragraphs: split on '\n' (from br inlines or literal newlines)
       const paras: XmlNode[] = [];
-      const groups = splitInlinesByNewline(c.inlines);
+      const groups = scheduleBar ? [] : splitInlinesByNewline(inl);
       const formula = isTotal ? columnSumFormula(grid, ri, ci, headerRows, text) : null;
       let nestedHeight = 0;
       let lines = 0;
@@ -646,11 +672,17 @@ export function emitTable(ctx: WriterContext, fs: FamilyStyle, b: TableBlock): X
           const line = sub ? trimLeading(g) : g;
           const prefix = sub ? bullet[1].trimStart() : bullet?.[1] ?? "";
           const cellParaPr = bullet && !isHeader ? ctx.reg.paraPr({ align: alignDefault === "CENTER" ? "LEFT" : alignDefault, lineSpacing: d.lineSpacing, hanging: ctx.textWidth(prefix, pt), ...(sub ? { left: ctx.textWidth("  ", pt) } : {}) }) : paraPr;
-          paras.push(ctx.cellPara({ paraPr: cellParaPr, runs: ctx.runsFor(line, base), vertsize: pt * 100, lineSpacing: d.lineSpacing, horzsize: interior }));
+          const cellNode = ctx.cellPara({ paraPr: cellParaPr, runs: ctx.runsFor(line, base), vertsize: pt * 100, lineSpacing: d.lineSpacing, horzsize: interior });
+          paras.push(cellNode);
+          // 줄 맞춤(fitLines)이 이 칸 글자를 줄여(크기·자간) 줄 수를 줄였으면 높이도 줄인 글자로 센다 — 안 그러면 한 줄로 맞춘
+          // 칸의 행이 두 줄 높이로 남아 그 행만 키가 컸다(담당자 2026-11-18, 미흡 사항 표 「전략·재정·인력」 행)
+          const cellFit = ctx.lineFit[String(cellNode.attrs.id)];
+          const fitPt = pt * ((cellFit?.sizePct ?? 100) / 100);
+          const fitWidth = interior * 1.1 * (cellFit?.charSpacing ? 100 / (100 + cellFit.charSpacing) : 1);
           // 글자 폭 추정(한글 1em)은 굴림·맑은 고딕의 실제 폭보다 넓다 — 넉넉히 잡으면 한 줄 칸이 두 줄 높이로 잡혀 표가
           // 길어진다(정산 집행현황 "사업비(민간사업지원금)"). 한글은 넘치는 칸의 행을 스스로 늘리므로 10 % 여유를 준다.
           // 줄은 어절 단위로 센다 — 글자 폭 합으로 세면 4줄로 꺾이는 칸을 3줄로 잡아 끝줄이 잘렸다(결과보고서 2026-10-12)
-          lines += ctx.wrapLines(gText, pt, interior * 1.1);
+          lines += ctx.wrapLines(gText, fitPt, fitWidth);
         }
       }
       const h = Math.round(Math.max(lines, nestedHeight ? 0 : 1) * pt * 100 * (d.lineSpacing / 100)) + nestedHeight + margin.t + margin.b + 300;
@@ -664,7 +696,7 @@ export function emitTable(ctx: WriterContext, fs: FamilyStyle, b: TableBlock): X
   // 긴 표는 늘 나누고, 짧은 표는 통째로 넘어가 앞 쪽을 크게 비웠을 때만 나눈다(buildLaidOut.splitTablePass 가 고른다)
   // 한 쪽에 들어가는 표는 나누지 않는다 — buildLaidOut 이 쪼개진 것을 찾아 wholeTables 로 돌려준다(2026-11-16)
   const splittable = (b.rows.length >= 15 || ctx.splitTables.has(b.id)) && b.role !== "support" && !ctx.wholeTables.has(b.id);
-  const frameBf = d.frame === "grid" ? ctx.reg.borderFill({ l: side(0.12), r: side(0.12), t: side(0.12), b: side(0.12) }) : ctx.reg.borderFill({ l: "none", r: "none", t: "none", b: "none" });
+  const frameBf = d.frame === "grid" && !flow ? ctx.reg.borderFill({ l: side(0.12), r: side(0.12), t: side(0.12), b: side(0.12) }) : ctx.reg.borderFill({ l: "none", r: "none", t: "none", b: "none" });
   const tblNode = table({
     id: ctx.ids.nextShapeId(),
     zOrder: ctx.ids.nextZOrder(),
@@ -721,13 +753,95 @@ export function mergeCaptionTables(ctx: WriterContext, nodes: XmlNode[]): XmlNod
     out.push(cap);
   }
   keepLeadInsWithTables(ctx, out);
+  keepHeadingBoxes(ctx, out);
   return out;
+}
+
+/** 제목 상자로 보는 글 길이(글자) — 장 띠 「Ⅱ. 추진 결과」, 절 칩 「1 사업 개요」, 과제 띠 「󰊱 AX 진단·컨설팅으로 …」 */
+const HEADING_BOX_MAX_CHARS = 60;
+/** 제목 상자 뒤에서 함께 묶는 빈 띄움 줄 수 상한 */
+const HEADING_BOX_MAX_SPACERS = 2;
+
+/**
+ * 짧은 제목 상자(한 행짜리 표 — 장 띠·절 칩·과제 띠)는 다음 문단과 함께 둔다.
+ *
+ * 작성기마다 따로 걸다 보니 빠진 곳이 생겼다 — 책자형 업무보고의 절 칩, 정산·결과보고서의 장 띠(참고본 조각을 복제해
+ * 원본 문단 모양을 그대로 씀)는 걸리지 않아 제목 상자만 쪽 끝에 홀로 남을 수 있었다(2026-11-27). 그래서 작성기가 아니라
+ * 빌드 끝에서 모양으로 잡는다. 상자 바로 뒤의 빈 띄움 줄도 함께 묶는다 — 상자 + 빈 줄만 남는 것도 같다.
+ * 다음 내용 문단이 이미 새 쪽에서 시작하면(쪽 나눔) 걸지 않는다 — 표지처럼 일부러 끊은 자리다.
+ */
+function keepHeadingBoxes(ctx: WriterContext, nodes: XmlNode[]): void {
+  const brk = (n: XmlNode) => n.attrs.pageBreak === "1";
+  const blank = (n: XmlNode) => !textOf(n).trim() && !findAll(n, "hp:tbl").length && !findAll(n, "hp:pic").length && !findAll(n, "hp:rect").length;
+  for (let i = 0; i + 1 < nodes.length; i++) {
+    if (!isHeadingBox(nodes[i])) continue;
+    const run = [nodes[i]];
+    let k = i + 1;
+    while (k < nodes.length && run.length <= HEADING_BOX_MAX_SPACERS && blank(nodes[k]) && !brk(nodes[k])) run.push(nodes[k++]);
+    if (k >= nodes.length || brk(nodes[k]) || blank(nodes[k])) continue;
+    for (const p of run) p.attrs.paraPrIDRef = String(ctx.reg.keepWithNext(Number(p.attrs.paraPrIDRef)));
+  }
+}
+
+/** 한 행짜리 표 하나만 든 짧은 문단인가 — 제목 상자(장 띠·절 칩·과제 띠) */
+export function isHeadingBox(p: XmlNode): boolean {
+  const tbls = findAll(p, "hp:tbl");
+  if (tbls.length !== 1 || findAll(p, "hp:pic").length) return false;
+  const rows = Number(tbls[0].attrs.rowCnt ?? findAll(tbls[0], "hp:tr").length);
+  if (rows !== 1) return false;
+  const text = textOf(p).replace(/\s+/g, " ").trim();
+  return text.length > 0 && text.length <= HEADING_BOX_MAX_CHARS;
 }
 
 /** 표를 소개하는 짧은 줄로 보는 길이(글자) — "○ 심사 기준", "- 경상북도 향토뿌리기업", "※ 향토뿌리기업과 중복 지정 4개소" */
 const LEAD_IN_MAX_CHARS = 60;
 /** 표 앞에서 거슬러 올라가며 묶는 문단 수 상한 — 긴 본문까지 표에 묶여 쪽이 통째로 비는 일을 막는다 */
 const LEAD_IN_MAX_PARAS = 4;
+/** 추진절차 단계 이름 행 바탕 — 실문서 35개 모양 가운데 가장 많다(#D9D9D9 11, #E5E5E5 6, #BFBFBF 4 …) */
+const FLOW_HEAD_FILL = "#D9D9D9";
+/** 화살표 칸으로 보는 글 — 비었거나 화살표 글자 하나(실문서: » 16, 그림 8, ⇨·▶·→·‣ 몇) */
+const FLOW_ARROW = /^\s*(»|›|→|⇒|⇨|▶|▷|➡|➔|‣|〔그림〕)?\s*$/;
+
+interface FlowCols {
+  /** 열마다 화살표 칸인가 */
+  arrow: boolean[];
+}
+
+/**
+ * 추진절차 표(role=flowDiagram)의 화살표 열 — 단계 열 사이의 좁은 열. 계획서·공고의 「추진절차」 자리에 실문서 14건이 같은
+ * 모양(단계 4 + 사이 화살표 3, 단계명/내용/주체 3행)을 썼는데, 전용 모양이 없어 일반 격자 표로 그려졌다(2026-10-30).
+ * 글이 비었거나 화살표 글자뿐인 열을 화살표 열로 본다(자리로 정하면 단계 열이 하나 빠진 표에서 틀린다). 첫 열·끝 열은 단계다.
+ */
+function flowColumns(role: TableBlock["role"], grid: (Cell | null)[][], colCount: number): FlowCols | undefined {
+  if (role !== "flowDiagram" || colCount < 3) return undefined;
+  const arrow = Array.from({ length: colCount }, (_, ci) => {
+    if (ci === 0 || ci === colCount - 1) return false;
+    const cells = grid.map((row) => row[ci]).filter((c): c is Cell => !!c && (c.colSpan ?? 1) === 1);
+    return cells.length > 0 && cells.every((c) => FLOW_ARROW.test(inlineText(c.inlines)));
+  });
+  return arrow.some(Boolean) ? { arrow } : undefined;
+}
+
+/** 추진절차 칸 테두리 — 단계 칸은 좌우 없이 위아래만(단계명 행 아래까지 실선 0.3mm, 그 아래 행 사이는 점선), 화살표 칸은 선 없음 */
+function flowCellBorders(f: FlowCols, ci: number, ri: number, rs: number, lastRow: number, isHeader: boolean): { l: SideSpec; r: SideSpec; t: SideSpec; b: SideSpec; fill: string | null } {
+  if (f.arrow[ci]) return { l: "none", r: "none", t: "none", b: "none", fill: null };
+  const solid: SideSpec = { type: "SOLID", widthMm: 0.3, color: "#000000" };
+  const dash: SideSpec = { type: "DASH", widthMm: 0.12, color: "#000000" };
+  const end = ri + rs - 1;
+  return { l: "none", r: "none", t: ri <= 1 ? solid : dash, b: end === lastRow || end === 0 ? solid : dash, fill: isHeader || ri === 0 ? FLOW_HEAD_FILL : null };
+}
+
+/** 화살표 칸 글 — 그림 자리는 「»」, 빈 열은 가운데 행에만 「»」(행이 둘이면 첫 행) */
+function flowArrowText(text: string, ri: number, rows: number): string | undefined {
+  const t = text.trim();
+  if (t === "〔그림〕") return "»";
+  if (t) return undefined;
+  return ri === Math.floor((rows - 1) / 2) ? "»" : "";
+}
+
+/** 추진 일정 막대 칸 색 — 간략 보고 제목 띠·참고 머리와 같은 남색 계열의 옅은 색 */
+const SCHEDULE_BAR_FILL = "#8EAADB";
+
 /** 제목 줄의 글머리 — 여기까지 올라가면 세트의 머리다(□ ○ ㅇ ◦ ❍ ● ◇, 1. 가. 같은 번호) */
 const HEADING_BULLET = /^[\s ]*(□|■|○|ㅇ|◦|❍|●|◇|\d+\.\s|[가-하]\.\s)/;
 

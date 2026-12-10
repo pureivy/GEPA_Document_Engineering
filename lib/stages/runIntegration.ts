@@ -19,11 +19,15 @@ import { callableDataGoKrServices, researchDataSourcesStatus } from "../research
 import { writeResearchMcpConfig } from "../research/mcpConfig";
 import { RESEARCH_MCP_TOOL_IDS } from "../research/tools/register";
 import { syncWikiSnapshot, wikiSnapshotDir } from "../research/wikiSnapshot";
+import { examplesDir, indexExamples } from "../report/examples";
+import { relatedProjects, type RelatedProject } from "../report/related";
 import { dataDir, exportStage, saveStageDsl, stageDir } from "./service";
 import { isDocStage, type FundingType, type ProjectDTO, type Stage } from "../contracts";
 import { writeLedgerSummary } from "../closeout/store";
 import { collectWebMaterials } from "../closeout/webMaterials";
 import { awaitScans } from "../closeout/scanPdf";
+import { appendDialog, ensureTemplateResult, prepareTemplate } from "../template/store";
+import { ensureRendered } from "../hwpx/export";
 
 /** 올린 자료를 읽는 단계 — 스캔 PDF 글자 인식이 끝난 뒤에 시작한다 */
 export const SCAN_STAGES: ReadonlySet<string> = new Set(["ledger", "analysis", "result", "settlement"]);
@@ -51,26 +55,9 @@ export interface StartStageRunOptions {
   docAutoFix?: boolean;
 }
 
-/**
- * 에이전트가 고칠 수 있는 내보내기 경고 — 편람 표기·문장(참고 등급 제외), 장·절 쪽 나눔, 원장과 다른 금액.
- * 렌더 실패·미리보기 같은 시스템 경고는 에이전트가 고칠 수 없어 뺀다.
- */
-// 참고 등급 가운데 '항목 하나'는 담당자가 남은 경고로 손을 대야 했다 — ㅇ 아래 `-` 하나는 이어 쓸지·뺄지 판단이 필요해
-// 자동 정리(govNormalize 는 `-` 아래 `·` 하나만 잇는다)가 아니라 다듬기에 넘긴다(결과보고서 ⑥ 맞춤형, 2026-10-22)
-export function fixableWarnings(warnings: string[]): string[] {
-  return warnings.filter((w) => (w.startsWith("[편람·") && !w.startsWith("[편람·참고")) || w.startsWith("[편람·참고·항목 하나]") || w.startsWith("[쪽 나눔]") || w.startsWith("[정산·금액 대조]") || w.startsWith("[전년 문장]"));
-}
-
-/** 자동 다듬기 지시 — 경고 목록 + 대원칙(고치려고 필요한 내용을 빼지 않는다) */
-export function docAutoFixInstruction(stage: string, warnings: string[]): string {
-  const list = warnings.slice(0, 20);
-  return [
-    `[자동 다듬기] 프로그램이 ${stage}/draft.dsl.md 를 한글 파일로 내보내 보니 아래 문제가 있다. 원고를 Edit 로 고친다(처음부터 다시 쓰지 않는다).`,
-    "대원칙: 간결하게, 꼭 필요한 것은 빼지 않고 없어야 할 것은 넣지 않는다. 경고를 없애려고 계획 대비 실적·성과 같은 핵심을 빼지 않는다 — 줄일 것은 근거 문서번호·되풀이·경위·행정 세부다.",
-    `- ${list.join("\n- ")}`,
-    ...(warnings.length > list.length ? [`(그 밖에 ${warnings.length - list.length}건 — 같은 종류면 함께 고친다)`] : []),
-  ].join("\n");
-}
+// 고칠 수 있는 내보내기 경고·다듬기 지시는 화면(「경고 고치기」)도 쓰므로 서버 의존 없는 모듈에 둔다
+import { fixableWarnings, docAutoFixInstruction } from "./autoFix";
+export { fixableWarnings, docAutoFixInstruction } from "./autoFix";
 
 /**
  * 자동연쇄의 다음 단계. 연쇄는 **프로젝트 종류의 단계 목록**을 따른다(진실의 출처는 lib/kinds.ts 하나뿐).
@@ -90,6 +77,13 @@ export function nextStage(stage: Stage | "review", kind: ProjectKind, 사업구�
  * 미리 409 로 돌려보내므로 여기서 오래 기다리는 것은 자동으로 이어지는 단계(chainNext)뿐이다.
  */
 export async function prepareStage(project: ProjectDTO, stage: Stage | "review", resume = false): Promise<void> {
+  // 양식 맞춰 쓰기: 양식을 문단 목록으로 풀어 둔다(에이전트는 Bash 가 없어 hwpx 를 직접 못 연다). 양식이 없거나 한글 파일이
+  // 아니면 여기서 던져 실행 버튼이 그 까닭을 보여 준다
+  if (stage === "template") {
+    const r = prepareTemplate(project, dirname(stageDir(project.id, "template")));
+    console.log(`[runIntegration] template: 양식 문단 ${r.paragraphs}개`);
+    return;
+  }
   if (project.kind === "closeout" && SCAN_STAGES.has(stage)) {
     const n = await awaitScans(project.id).catch((e) => (console.error("[runIntegration] 글자 인식 실패:", e), 0));
     if (n) console.log(`[runIntegration] 스캔 PDF ${n}개 글자 인식`);
@@ -141,7 +135,10 @@ export function startStageRun(opts: StartStageRunOptions): { runId: string; sess
    * 붙인다 — 없을 때 「중소기업·소상공인 현황」 보고가 온통 [확인필요] 로 나왔다.
    */
   // 성과 분석도 위키를 읽는다 — 같은 사업의 전년도 실적이 있어야 전년 대비와 차년도 반영사항을 근거 있게 쓴다
-  const wikiCapable = researchCapable || opts.stage === "report" || opts.stage === "analysis";
+  // 업무보고 검토도 작성 때와 같은 자료(위키·같은 일의 이전 프로젝트)를 본다 — 녹취만 보고 위키에서 가져온 수치를
+  // 「지어낸 수치」로 잘못 짚었다(2026-11-18 회의 결과 보고 시험)
+  const reportReview = opts.stage === "review" && opts.reviewTarget === "report";
+  const wikiCapable = researchCapable || opts.stage === "report" || opts.stage === "analysis" || reportReview;
   // public-data MCP server + read-only wiki snapshot for the stages that research
   let mcpConfigPath: string | undefined;
   let wikiDir: string | undefined;
@@ -160,8 +157,28 @@ export function startStageRun(opts: StartStageRunOptions): { runId: string; sess
       }
     }
   }
+  // 업무보고 본보기 모음(lib/report/examples.ts) — 원본이 바뀐 것만 글을 다시 뽑고 카드(catalog.md)를 새로 쓴다
+  let reportExamplesDir: string | undefined;
+  if (opts.stage === "report") {
+    try {
+      const r = indexExamples(examplesDir(dataDir()), [join(process.cwd(), "templates", "report", "reference.hwpx")]);
+      if (r.cards.length) reportExamplesDir = r.dir;
+      if (r.extracted || r.failed.length) console.log(`[runIntegration] 본보기 ${r.cards.length}건(새로 뽑음 ${r.extracted}, 실패 ${r.failed.length}${r.failed.length ? ": " + r.failed.join(" / ") : ""})`);
+    } catch (e) {
+      console.error("[runIntegration] 본보기 색인 실패:", (e as Error).message);
+    }
+  }
+  // 같은 일의 이전 프로젝트(lib/report/related.ts) — 계획안·공문에 있는 예산·업체·일정을 업무보고가 못 보던 구멍(11-18)
+  let related: RelatedProject[] = [];
+  if (opts.stage === "report" || reportReview) {
+    try {
+      related = relatedProjects(opts.project, dirname(workspaceDir));
+    } catch (e) {
+      console.error("[runIntegration] 이전 프로젝트 찾기 실패:", (e as Error).message);
+    }
+  }
   const dataTools = mcpConfigPath ? availableDataTools() : undefined;
-  const input: StagePromptInput = { stage: opts.stage, project: opts.project, workspaceDir, instruction: opts.instruction, reviewTarget: opts.reviewTarget, dataTools, wikiDir, supplementalResearch: opts.supplementalResearch };
+  const input: StagePromptInput = { stage: opts.stage, project: opts.project, workspaceDir, instruction: opts.instruction, reviewTarget: opts.reviewTarget, dataTools, wikiDir, examplesDir: reportExamplesDir, relatedProjects: related, supplementalResearch: opts.supplementalResearch };
   const p = buildStagePrompt(input);
   const limits = limitsFor(opts.stage);
   const isDoc = isDocStage(opts.stage);
@@ -292,7 +309,14 @@ export function startStageRun(opts: StartStageRunOptions): { runId: string; sess
     }, 500);
   };
 
-  const onEnd: StartRunInput["onEnd"] = (run) => {
+  const onEnd: StartRunInput["onEnd"] = (run, result) => {
+    if (opts.stage === "template") {
+      try {
+        appendDialog(workspaceDir, "assistant", result?.text?.trim() || (run.status === "succeeded" ? "(답변 없음)" : `실행이 ${run.status === "cancelled" ? "중지" : "실패"}했습니다${run.error ? `: ${run.error}` : ""}`));
+      } catch (e) {
+        console.error("[runIntegration] template 대화 기록 실패:", (e as Error).message);
+      }
+    }
     if (opts.stage === "ledger") {
       // 원장 계산·검증은 플랫폼이 한다 — 에이전트는 Bash 가 없어 스스로 검산할 수 없다.
       // 오류가 있으면 같은 세션에 오류 목록을 주고 **한 번** 고치게 하고, 그래도 남으면 연쇄를 멈춘다
@@ -325,6 +349,28 @@ export function startStageRun(opts: StartStageRunOptions): { runId: string; sess
       const notes = join(workspaceDir, opts.stage, "notes.md");
       if (!existsSync(notes)) publish({ type: "doc.error", message: `${opts.stage}/notes.md 가 생성되지 않았습니다. '이어서 수정 요청'으로 정리를 지시하세요.`, status: run.status });
       else chainNext(run.status);
+      return;
+    }
+    if (opts.stage === "template") {
+      // 고칠 목록(edits.json)을 원본에 적용해 out.hwpx 를 만들고, 한글로 쪽을 그려 미리보기에 올린다.
+      // 실패해도 실행 상태는 그대로 두고 화면에 까닭을 띄운다
+      const started = Date.now();
+      void ensureTemplateResult(workspaceDir)
+        .then(async (r) => {
+          if (!r) {
+            console.error("[runIntegration] template: 고칠 목록이 없습니다");
+            return;
+          }
+          await ensureRendered(stageDir(opts.project.id, "template"));
+          console.log(`[runIntegration] template: v${r.version} 바뀐 곳 ${r.changes}, 경고 ${r.report.warnings.length}, ${Math.round((Date.now() - started) / 1000)}s`);
+          // 한 장 양식이 넘쳤으면 한 번만 에이전트에게 줄이게 한다(2026-12-02 소상공인 한 장 양식 → 2쪽). 두 번째부터는 경고로 남긴다
+          const fix = r.report.warnings.filter((w) => w.startsWith("[한 장 넘침]"));
+          if (fix.length && !opts.docAutoFix && run.status === "succeeded" && run.sessionId) {
+            console.log("[runIntegration] template: 한 장 넘침 — 자동 다듬기");
+            startStageRun({ ...opts, resumeSessionId: run.sessionId, docAutoFix: true, instruction: docAutoFixInstruction("template", fix) });
+          }
+        })
+        .catch((e: Error) => console.error("[runIntegration] template 결과 만들기 실패:", e.message));
       return;
     }
     if (!isDoc) return;
@@ -383,7 +429,7 @@ export function startStageRun(opts: StartStageRunOptions): { runId: string; sess
       maxTurns: p.maxTurns ?? limits.maxTurns,
       model: modelFor(opts.stage, opts.model),
       jsonSchema: p.jsonSchema,
-      addDirs: [workspaceDir, ...(wikiDir ? [wikiDir] : [])],
+      addDirs: [workspaceDir, ...(wikiDir ? [wikiDir] : []), ...(reportExamplesDir ? [reportExamplesDir] : []), ...related.map((r) => r.dir)],
       ...(mcpConfigPath ? { mcpConfigPath } : {}),
       ...(opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
     },
@@ -392,5 +438,12 @@ export function startStageRun(opts: StartStageRunOptions): { runId: string; sess
     runner: opts.runner,
   });
   runId = res.runId;
+  if (opts.stage === "template") {
+    try {
+      appendDialog(workspaceDir, "user", opts.instruction?.trim() || "처음 실행 — 지시(주제·이 문서에서 쓸 내용)대로 양식을 고친다");
+    } catch (e) {
+      console.error("[runIntegration] template 대화 기록 실패:", (e as Error).message);
+    }
+  }
   return res;
 }

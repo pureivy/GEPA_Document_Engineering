@@ -55,6 +55,8 @@ export async function applyKeepWithNext(bytes: Uint8Array): Promise<Fixed> {
     let target = -1;
     for (let i = 0; i + 1 < top.length && target < 0; i++) {
       if (!keep(top[i]) || pages[i] < 0 || pages[i + 1] <= pages[i]) continue;
+      // 다음 문단이 일부러 새 쪽을 연 자리(쪽 나눔 — 표지 끝·간지)면 앞 묶음은 원래 그 쪽에서 끝난다
+      if (top[i + 1].attrs.pageBreak === "1") continue;
       // 묶음(keepWithNext 가 이어진 문단들)의 첫 문단까지 거슬러 올라간다 — □ 제목 → (단위) 줄 → 표
       let j = i;
       while (j > 0 && keep(top[j - 1]) && pages[j - 1] === pages[i]) j--;
@@ -79,7 +81,33 @@ export async function applyKeepWithNext(bytes: Uint8Array): Promise<Fixed> {
  * 이상이고 뒤 내용이 그 쪽에 들어오지 못해 표 아래가 비는 경우만(shouldFill). 표가 작으면 뒤 내용이 이어 들어오는 게
  * 맞다(담당자 2026-10-12). ② 본문 쪽도 같은 경우면 글 줄 간격을 늘려 채운다(fillTextPages). ③ 홀로 남은 제목을 다음 쪽으로 넘긴다.
  */
+/**
+ * 한 장 조이기 — 간략(원페이지) 업무보고의 본문이 둘째 쪽으로 넘치면 담당자가 손으로 하는 순서대로 한 단계씩 조이고,
+ * 본문이 첫 쪽에 들어오는 단계에서 멈춘다(담당자 2026-11-18: "너무 많이 바뀌지 않을 정도로 조금씩"):
+ *   0. 그대로(본문 줄 간격은 넘친 만큼만 조금 줄인다 — fillTextPages ③-1)
+ *   1. ※ 줄을 윗줄·표에 바짝 붙인다
+ *   2. 머리말 여백 20 → 15mm
+ * 덜 눈에 띄는 것부터 손대므로 필요한 만큼만 모양이 바뀐다.
+ */
 export async function buildLaidOut(doc: DocModel, opts0: BuildOptions = {}): Promise<BuildResult> {
+  let built = await buildLaidOutOnce(doc, opts0);
+  if (doc.family !== "report" || doc.meta.형태 !== "간략" || opts0.squeeze !== undefined) return built;
+  for (let level = 1; level <= SQUEEZE_MAX && (await bodySpills(built.bytes)); level++) built = await buildLaidOutOnce(doc, { ...opts0, squeeze: level });
+  return built;
+}
+
+const SQUEEZE_MAX = 2;
+
+/** 본문(첫 쪽 나눔 앞 — 뒤는 참고 뒷장)이 둘째 쪽으로 넘쳤는가 */
+async function bodySpills(bytes: Uint8Array): Promise<boolean> {
+  const lay = await layoutOf(bytes);
+  if (!lay) return false;
+  const brk = lay.top.findIndex((p, k) => k > 0 && p.attrs.pageBreak === "1");
+  const body = lay.pos.slice(0, brk < 0 ? lay.pos.length : brk);
+  return body.some((q) => q.page >= 1 || q.endPage >= 1);
+}
+
+async function buildLaidOutOnce(doc: DocModel, opts0: BuildOptions = {}): Promise<BuildResult> {
   // ⓪ 줄 맞춤(내어쓰기·자간) — 줄 나눔이 정해져야 쪽 채우기를 잴 수 있다
   const lineFit = await fitLines(doc, opts0);
   const opts: BuildOptions = { ...opts0, lineFit };
@@ -519,8 +547,62 @@ async function fillTextPages(doc: DocModel, opts: BuildOptions, built: BuildResu
       base = (await layoutOf(cur.bytes)) ?? base;
     }
   }
+  // ③ 한 장 보고 채우기 — 원페이지(간략) 업무보고의 본문 쪽(첫 쪽)은 아래가 비면 줄 간격을 넓혀 채운다.
+  // 위 ①은 다음 내용이 넘어간 쪽만 보므로 한 쪽으로 끝나는 문서(또는 뒤가 「참고」 새 쪽)는 비운 채 남았다.
+  // 담당자 2026-11-18: "아래 4~5cm 비어 있다 → 남는 공간만큼 줄 간격을 넓혀 채우는 것을 보고서 작성할 때 기본으로".
+  if (doc.family === "report" && doc.meta.형태 === "간략") {
+    // ③-1 한 장 당기기 — 본문(참고 앞)이 둘째 쪽으로 몇 줄만 넘쳤으면 본문 글 줄 간격을 줄여(최대 0.8배) 첫 쪽에 넣는다.
+    // 회의 결과 보고 시험(담당자 2026-11-18): 조치 사항 두 줄과 ※ 한 줄이 2쪽으로 넘어갔다 — "한장으로 충분히 만들 수 있을 것 같아".
+    // ②는 한 문단의 꼬리만 보므로 문단 몇 개가 통째로 넘어간 경우를 잡지 못했다.
+    const bodyEnd = (() => {
+      const e = [...explicit].filter((k) => k > 0).sort((a, b) => a - b)[0];
+      return e === undefined ? base.top.length : e;
+    })();
+    const body = base.pos.slice(0, bodyEnd);
+    const spilled = body.filter((q) => q.page === 1 || q.endPage === 1);
+    if (body.length && spilled.length && body.every((q) => q.page <= 1 && q.endPage <= 1)) {
+      const spillBottom = Math.max(...spilled.map((q) => (Number.isFinite(q.endBottom) ? q.endBottom : q.bottom)));
+      if (spillBottom - base.body.top <= BRIEF_PULL_MAX_SPILL) {
+        const ids = body.map((q, k) => (q.hasTable ? "" : String(base.top[k].attrs.id))).filter(Boolean);
+        const fits = (lay: NonNullable<Awaited<ReturnType<typeof layoutOf>>>) =>
+          lay.pos.slice(0, bodyEnd).every((q) => q.page === 0 && q.endPage === 0) && (bodyEnd >= lay.pos.length || lay.pos[bodyEnd].page >= 1);
+        const firstTry = buildHwpx(doc, { ...opts, spacingBoost: { ...boost, ...Object.fromEntries(ids.map((id) => [id, TEXT_PULL_MIN])) } });
+        const lay0 = await layoutOf(firstTry.bytes);
+        if (lay0 && fits(lay0)) {
+          const found = (await search(ids, TEXT_PULL_MIN, 1, fits)) ?? { factor: TEXT_PULL_MIN, built: firstTry };
+          for (const id of ids) boost[id] = found.factor;
+          cur = found.built;
+          base = (await layoutOf(cur.bytes)) ?? base;
+        }
+      }
+    }
+    const ks: number[] = base.pos.map((q, k) => (q.page === 0 ? k : -1)).filter((k) => k >= 0);
+    const last = ks[ks.length - 1];
+    const next = last + 1;
+    const ids = ks.filter((k) => !base.pos[k].hasTable).map((k) => String(base.top[k].attrs.id));
+    const q = last === undefined ? undefined : base.pos[last];
+    const endsPage = next >= base.top.length || explicit.has(next);
+    const bottom = q ? (Number.isFinite(q.bottom) ? q.bottom : q.endBottom) : NaN;
+    if (q && ids.length && endsPage && q.endPage === 0 && Number.isFinite(bottom) && base.body.bottom - bottom >= TEXT_FILL_MIN_ROOM && ids.every((id) => !boost[id])) {
+      const found = await search(ids, 1, BRIEF_FILL_MAX, (lay) => {
+        const e = lay.pos[last];
+        if (!e || e.page !== 0 || e.endPage !== 0) return false;
+        const b = Number.isFinite(e.bottom) ? e.bottom : e.endBottom;
+        return b <= lay.body.bottom - TEXT_FILL_SAFETY && (next >= lay.pos.length || lay.pos[next].page === 1);
+      });
+      if (found && found.factor !== 1) {
+        for (const id of ids) boost[id] = found.factor;
+        cur = found.built;
+      }
+    }
+  }
   return { built: cur, boost };
 }
+
+/** 한 장 보고 채우기의 줄 간격 배율 상한 — 160% 줄 간격이 약 210%까지(그 이상은 줄 사이가 벌어져 보인다) */
+const BRIEF_FILL_MAX = 1.3;
+/** 한 장 당기기 — 둘째 쪽으로 넘친 본문이 이 높이(HWPUNIT, 약 35mm — 대여섯 줄) 이하일 때만 */
+const BRIEF_PULL_MAX_SPILL = 10000;
 
 const PX = 75; // rhwp 좌표(96 dpi 픽셀) 1 = 75 HWPUNIT
 

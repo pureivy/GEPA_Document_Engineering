@@ -6,8 +6,8 @@ import type { Block, DocModel, Family, OfficialMeta } from "./docmodel/schema";
 import type { ProjectKind } from "./kinds";
 
 /** 문서·파이프라인 단계 — 화면에 탭으로 보이는 것들 */
-export type Stage = "research" | "plan" | "notice" | "press" | "official" | "report" | "ledger" | "analysis" | "result" | "settlement" | "submit";
-export const STAGES: Stage[] = ["research", "plan", "notice", "press", "official", "report", "ledger", "analysis", "result", "settlement", "submit"];
+export type Stage = "research" | "plan" | "notice" | "press" | "official" | "report" | "ledger" | "analysis" | "result" | "settlement" | "submit" | "template";
+export const STAGES: Stage[] = ["research", "plan", "notice", "press", "official", "report", "ledger", "analysis", "result", "settlement", "submit", "template"];
 export const STAGE_LABEL: Record<Stage, string> = {
   research: "조사",
   plan: "사업계획서",
@@ -20,6 +20,7 @@ export const STAGE_LABEL: Record<Stage, string> = {
   result: "결과보고서",
   settlement: "정산보고서",
   submit: "제출 공문",
+  template: "양식 맞춰 쓰기",
 };
 /**
  * 정산·결과보고(closeout)는 새 family 를 만들지 않는다 — 결과보고서는 사업계획서와 같은 내부결재
@@ -136,9 +137,9 @@ export interface ProjectDTO {
     /** 공문(official) 전용 — 붙인 참고 문서의 용도. 값이 있으면 reference 도 있다 */
     참고문서용도?: ReferenceRole;
     /**
-     * 업무보고(report) 전용 — 새 프로젝트 화면에서 고른 문서 형태. `간략` = 한두 쪽 내부 보고,
-     * `책자` = 표지·보고순서·간지를 갖춘 주요업무보고, `자동` = 지시를 보고 에이전트가 고른다.
-     * ReportMetaSchema.형태(책자|간략)와 짝이다 — `자동`은 화면에만 있는 값이다.
+     * 업무보고(report) 전용 — 새 프로젝트 화면에서 고른 문서 형태. `간략` = 원페이지(본문 한 쪽) 보고, `세부` = 여러 쪽 개조식 내부 계획·보고,
+     * `자동` = 본보기를 골라 에이전트가 정한다, `책자`·`상급기관` = 옛 프로젝트의 값.
+     * ReportMetaSchema.형태(책자|간략|세부)와 짝이다 — `자동`은 화면에만 있는 값이다.
      */
     보고형태?: ReportForm;
     /**
@@ -146,6 +147,11 @@ export interface ProjectDTO {
      * 자체사업(자부담 100%: 결과보고서 하나로 끝)인지. 없으면 수탁(예전 프로젝트). lib/kinds.ts stagesOf 가 단계 목록을 가른다.
      */
     사업구분?: FundingType;
+    /**
+     * 양식 맞춰 쓰기(template) 전용 — `고쳐 쓰기` = 같은 문서를 새 자료로 고친다(경영목표·월별 현황처럼 내용을 이어 감),
+     * `새로 쓰기` = 양식은 모양만 빌리고 내용·구성은 이번 자료로 쓴다(다른 기관 업무보고 양식에 우리 내용). 없으면 고쳐 쓰기.
+     */
+    양식쓰임?: TemplateMode;
   };
   /**
    * uploaded reference documents (projects/<id>/reference/<fileName>, text of all of them in reference/base-plan.md)
@@ -222,6 +228,18 @@ export interface ExportReportDTO {
 export const FUNDING_TYPES = ["수탁", "자체"] as const;
 export type FundingType = (typeof FUNDING_TYPES)[number];
 
-/** 상급기관: 책자형이되 장을 여섯으로(경상북도에 올리는 상급기관 보고) — 기본 책자형은 참고본대로 세 장(2026-11-16 C안) */
-export const REPORT_FORMS = ["간략", "책자", "상급기관", "자동"] as const;
+/**
+ * 양식 맞춰 쓰기의 쓰임 — 담당자 2026-11-24: 행정안전부 업무보고 양식에 「'모두의 성장' 추진」을 쓰라고 했더니 행안부 내용이
+ * 그대로 남았다(고쳐 쓰기 규칙: 근거 없는 원본 문장은 둔다). 모양만 빌리는 쓰임은 구성·분량이 자료를 따른다.
+ */
+export const TEMPLATE_MODES = ["고쳐 쓰기", "새로 쓰기"] as const;
+export type TemplateMode = (typeof TEMPLATE_MODES)[number];
+
+/**
+ * 업무보고 형태의 저장값. 화면은 「원페이지(간략) / 세부(여러 쪽) / 자동」이다(2026-11-18 두 갈래, 2026-12-02 세부 더함 —
+ * 내부 세부 계획이 책자로 나가 30쪽이 됐다). 원페이지 = `간략`, 세부 = `세부`, 자동 = `자동`
+ * (자동이면 본보기 모음 lib/report/examples.ts 에서 고른다). `책자`·`상급기관`(상급기관은 책자형이되 장 여섯, 2026-11-16 C안)은
+ * 화면에서 더 고르지 않지만 그 값으로 만든 옛 프로젝트가 있어 남긴다.
+ */
+export const REPORT_FORMS = ["간략", "세부", "책자", "상급기관", "자동"] as const;
 export type ReportForm = (typeof REPORT_FORMS)[number];

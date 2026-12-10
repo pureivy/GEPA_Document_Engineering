@@ -3,10 +3,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { FolderOpen, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
-import { DEFAULT_REFERENCE_ROLE, FUNDING_TYPES, REFERENCE_CHANGES_LABEL, REFERENCE_DOC_TITLE, REFERENCE_ROLES, REPORT_FORMS, type FundingType, type ProjectDTO, type ReferenceRole, type ReportForm } from "@/lib/contracts";
+import { DEFAULT_REFERENCE_ROLE, FUNDING_TYPES, TEMPLATE_MODES, type TemplateMode, REFERENCE_CHANGES_LABEL, REFERENCE_DOC_TITLE, REFERENCE_ROLES, type FundingType, type ProjectDTO, type ReferenceRole, type ReportForm } from "@/lib/contracts";
 import { OfficialMetaSchema } from "@/lib/docmodel/schema";
 import { approvalLineFor, approvalLineUpTo, DEFAULT_DELEGATION, DELEGATION_LEVELS, findUnit, senderTitleFor, type DelegationLevel } from "@/lib/org";
-import { api, errorMessage, type NewProjectInput } from "@/lib/client/api";
+import { api, ApiError, errorMessage, type NewProjectInput } from "@/lib/client/api";
 import { cn, formatDateTime } from "@/lib/client/format";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -16,13 +16,19 @@ import { KIND_LABEL, PROJECT_KINDS, type ProjectKind } from "@/lib/kinds";
 import { contactDefaults, PREF_PLAN_RESEARCH, saveContactPref, useBoolPref, useContactPref, writePref } from "@/lib/client/prefs";
 
 /** 종류별 한 줄 설명 — 라디오 옆에 그대로 보인다 */
-/** 업무보고 형태 선택지의 이름과 설명 */
-const REPORT_FORM_LABEL: Record<ReportForm, string> = { 간략: "간략 보고(1~2쪽)", 책자: "책자형(표지·보고순서·간지)", 상급기관: "상급기관 보고(책자형·여섯 장)", 자동: "자동" };
-const REPORT_FORM_HINT: Record<ReportForm, string> = {
-  간략: "제목 띠와 □·ㅇ·- 개조식으로 한두 쪽에 정리합니다. 내부 보고·계획 보고에 씁니다.",
-  책자: "도지사·도의회 업무보고 양식입니다. 표지·보고순서·간지와 절 칩이 들어가고, 장은 참고본대로 일반현황·추진성과·주요사업 세 장입니다.",
-  상급기관: "경상북도에 올리는 상급기관용 책자형입니다. 일반현황·도정방향 정합성·추진성과·여건 및 방향·중점 추진과제·협업·건의사항 여섯 장으로 씁니다.",
-  자동: "지시 내용을 보고 에이전트가 간략·책자형 중에서 고릅니다.",
+/**
+ * 업무보고 형태 — 「원페이지(간략) / 자동」 두 갈래(담당자 2026-11-18). 자동이면 에이전트가 진흥원 실제 보고서 본보기
+ * 모음(lib/report/examples.ts)에서 지시와 가까운 것을 골라 형태·짜임·분량을 따른다. 고정 「참조 양식」 목록은 같은 날
+ * 폐기했다 — 목록에 없는 보고를 끼워 맞추게 되고, 실문서 없는 양식(상급기관)이 생겼다.
+ * 저장값: 원페이지 = `간략`, 자동 = `자동`. 예전 값 `책자`·`상급기관`은 옛 프로젝트에만 남고 프롬프트가 그대로 읽는다.
+ */
+type ReportMode = Extract<ReportForm, "간략" | "세부" | "자동">;
+const REPORT_MODES: readonly ReportMode[] = ["간략", "세부", "자동"];
+const REPORT_MODE_LABEL: Record<ReportMode, string> = { 간략: "원페이지(간략)", 세부: "세부(여러 쪽)", 자동: "자동" };
+const REPORT_MODE_HINT: Record<ReportMode, string> = {
+  간략: "제목 띠와 □·ㅇ·- 개조식으로 본문을 한 쪽에 끝냅니다. 길지만 근거로 필요한 기준표·명세는 ☞ 참고로 뒷장에 붙입니다.",
+  세부: "원페이지와 같은 모양(제목 띠, Ⅰ → □ → ㅇ → - 이어 쓰기)으로 쪽 수 제한 없이 씁니다. 표지·목차·간지 없이 내부 세부 계획·보고에 씁니다.",
+  자동: "진흥원 실제 보고서 본보기 중 지시와 대상·성격·분량이 가장 가까운 것을 골라 짜임과 분량을 따릅니다. 따라 할 문서가 있으면 지시에 \"○○ 보고처럼\"이라고 적거나 첨부하세요.",
 };
 
 /** 결과·정산 사업 구분 — 고르면 만들 단계가 달라진다(lib/kinds.ts stagesOf) */
@@ -32,12 +38,22 @@ const FUNDING_HINT: Record<FundingType, string> = {
   자체: "진흥원 자부담(목적사업비) 100% 사업 — 위탁기관이 없어 결과보고서 하나로 끝냅니다(정산보고서·제출 공문 없음)",
 };
 
+/**
+ * 양식 맞춰 쓰기의 쓰임 — 기본값을 두지 않고 고르게 한다. 담당자 2026-11-24: 다른 기관 업무보고 양식에 우리 내용을 쓰려 했는데
+ * 고쳐 쓰기로 돌아 원본 내용이 그대로 남았다. 둘 다 흔하다(경영목표·월별 현황은 고쳐 쓰기, 언론브리핑·행안부 양식은 새로 쓰기).
+ */
+const TEMPLATE_MODE_HINT: Record<TemplateMode, string> = {
+  "고쳐 쓰기": "같은 문서를 새 자료로 고칩니다 — 지난달 현황 → 이번 달, 경영목표 중 우리 팀 부분만. 틀·쪽수를 지키고 범위 밖은 그대로 둡니다",
+  "새로 쓰기": "양식은 모양만 빌립니다 — 다른 기관·다른 사업 문서의 꼴에 이번 내용을 정리. 원본 내용은 지우고, 구성·분량은 자료에 맞춥니다",
+};
+
 const KIND_HINT: Record<ProjectKind, string> = {
   program: "조사 → 사업계획서 → 공고문 → 보도자료를 차례로 만듭니다.",
   official: "별지 제1호 기안문 한 건을 만듭니다.",
-  report: "업무보고를 만듭니다 — 한두 쪽 간략 보고 또는 표지·보고순서·간지를 갖춘 책자형.",
+  report: "업무보고를 만듭니다 — 한 쪽짜리 원페이지(간략) 보고, 또는 진흥원 실제 보고서 본보기를 골라 따르는 자동.",
   // 업무보고처럼 한 줄에 들어가게 짧게 둔다(2026-11-16)
   closeout: "사업 종료 후 정산자료 → 성과 분석 → 결과보고서를 만들고, 수탁사업은 정산보고서 → 공문까지 만듭니다.",
+  template: "한글 파일(양식)의 모양을 그대로 살려 씁니다 — 같은 문서를 고쳐 쓰거나, 모양만 빌려 새 내용으로 씁니다. 첫 파일이 양식, 나머지는 참고 문서입니다.",
 };
 
 /** 정산·결과보고 자료로 받는 형식 — lib/closeout/materials.ts MATERIAL_EXTENSIONS 와 같다 */
@@ -67,9 +83,9 @@ export { DELEGATION_LEVELS, DEFAULT_DELEGATION };
  * 값 자체(REFERENCE_ROLES)와 changes 칸의 label 은 lib/contracts.ts 가 단일 출처다(프롬프트와 같아야 한다).
  */
 const REFERENCE_ROLE_UI: Record<ReferenceRole, { 표시: string; hint: string }> = {
-  근거자료: { 표시: "내용 근거자료", hint: "예) 지원 대상과 접수 기간만 추려서 알림" },
-  받은공문: { 표시: "받은 공문 (회신)", hint: "예) 자료 제출 요청에 대한 회신, 제출 기한 연장 요청" },
-  붙임: { 표시: "붙임 문서", hint: "예) 2026년 사업 신청서 서식 1부" },
+  근거자료: { 표시: "내용 근거자료", hint: "이 문서에서 가져다 쓸 내용" },
+  받은공문: { 표시: "받은 공문 (회신)", hint: "무엇에 대한 회신인지" },
+  붙임: { 표시: "붙임 문서", hint: "붙임 줄에 적을 문서 이름" },
 };
 
 const EMPTY: NewProjectInput = {
@@ -91,6 +107,8 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
   const [form, setForm] = useState<NewProjectInput>(() => ({ ...EMPTY, contact: { ...EMPTY.contact, ...contactDefaults(latest?.contact, saved) } }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 참고 문서를 읽지 못해 프로젝트를 되돌렸을 때 그 파일 — 「빼기」로 고르게 한다(장부 U3)
+  const [failedRef, setFailedRef] = useState<string | null>(null);
   // 관련 문서 업로드 (선택, 여러 개): 고른 순서대로 쌓인다 — 사업계획서 갱신에서는 첫 파일이 기존 사업계획서다.
   // 바뀌는 내용(changes)·용도는 올린 문서 전부에 한 번 적용된다. 업로드 뒤 전체 자동 실행(사업만).
   const [refFiles, setRefFiles] = useState<File[]>([]);
@@ -107,9 +125,10 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
   const [delegation, setDelegation] = useState<DelegationLevel>(DEFAULT_DELEGATION);
   // 공개구분은 되돌리기 어려운 선택이다 — 비공개 문서를 공개로 내보내면 주워 담을 수 없다.
   const [disclosure, setDisclosure] = useState<DisclosureKind>(DISCLOSURE_KINDS[0]);
-  // 업무보고 형태 — 기본은 간략 보고(한 장짜리가 가장 많이 쓰인다, 담당자 2026-11-09)
-  const [reportForm, setReportForm] = useState<ReportForm>(REPORT_FORMS[0]);
+  // 업무보고 형태 — 기본은 원페이지(한 장짜리가 가장 많이 쓰인다, 담당자 2026-11-09)
+  const [reportForm, setReportForm] = useState<ReportMode>("간략");
   const [funding, setFunding] = useState<FundingType>("수탁");
+  const [templateMode, setTemplateMode] = useState<TemplateMode | null>(null);
   const planResearch = useBoolPref(PREF_PLAN_RESEARCH, false);
   const [phase, setPhase] = useState<"" | "create" | "upload">("");
   // 정산·결과보고 자료(여러 개) — 사업계획서·집행 집계표·통장거래내역·실적 메모
@@ -128,6 +147,9 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
    * 그 반대편은 막아 주는 것이 없다 — 사업 전용인 자리는 여기서 `isProgram` 으로 좁힌다.
    */
   const isProgram = kind === "program";
+  /** 양식 맞춰 쓰기 — 첫 파일이 고쳐 쓸 한글 양식(hwpx·hwp), 나머지는 참고 문서. 지시(주제)가 꼭 있어야 한다 */
+  const isTemplate = kind === "template";
+  const templateOk = !!refFile && /\.(hwpx|hwp)$/i.test(refFile.name);
   const set = <K extends keyof NewProjectInput>(k: K, v: NewProjectInput[K]) => setForm((f) => ({ ...f, [k]: v }));
   const setContact = (k: keyof NewProjectInput["contact"], v: string) => setForm((f) => ({ ...f, contact: { ...f.contact, [k]: v } }));
   // with an uploaded 기존 사업계획서 the title/topic can be derived from the file + 변경 사항; the contact is always needed for the documents
@@ -150,7 +172,9 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
       ? contactOk && !!form.title.trim() && (funding === "자체" || !!recipient.trim())
       : isProgram
       ? contactOk && (refFile ? true : !!(form.title.trim() && form.topic.trim()))
-      : contactOk && !!form.title.trim();
+      : isTemplate
+        ? contactOk && !!form.title.trim() && templateOk && !!templateMode && !!form.topic.trim()
+        : contactOk && !!form.title.trim();
   const missing = isOfficial
     ? [
         ...(!form.title.trim() ? ["제목"] : []),
@@ -164,6 +188,16 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
       ? [
           ...(!form.title.trim() ? ["사업명"] : []),
           ...(funding === "수탁" && !recipient.trim() ? ["수신(위탁기관)"] : []),
+          ...(!form.contact.부서명.trim() ? ["부서명"] : []),
+          ...(!form.contact.전화.trim() ? ["전화"] : []),
+          ...(!form.contact.이메일.trim() ? ["이메일"] : []),
+        ]
+    : isTemplate
+      ? [
+          ...(!form.title.trim() ? ["제목"] : []),
+          ...(!refFile ? ["양식 파일"] : !templateOk ? ["양식(첫 파일은 hwpx·hwp)"] : []),
+          ...(!templateMode ? ["양식 쓰임"] : []),
+          ...(!form.topic.trim() ? ["고칠 내용(지시)"] : []),
           ...(!form.contact.부서명.trim() ? ["부서명"] : []),
           ...(!form.contact.전화.trim() ? ["전화"] : []),
           ...(!form.contact.이메일.trim() ? ["이메일"] : []),
@@ -206,6 +240,7 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
       }
       // 업무보고 형태는 contact 에 얹는다(공문의 수신유형과 같은 길) — 프롬프트가 읽어 에이전트에 넘긴다
       if (kind === "report") contact.보고형태 = reportForm;
+      if (isTemplate && templateMode) contact.양식쓰임 = templateMode;
       // 정산·결과보고: 제출 공문은 늘 위탁기관 한 곳에 보낸다(실문서 457건 중 수신자참조 0건 — closeout-cover.md §A)
       // 자체사업은 위탁기관이 없다 — 제출 공문이 없으니 수신·전결·공개구분도 싣지 않는다
       if (isCloseout) {
@@ -263,9 +298,20 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
         setPhase("upload");
         // 공문·업무보고에는 research 단계가 없다 — 자동 실행을 걸 곳이 없으므로 늘 false 로 보낸다
         // (라우트도 같은 게이트를 둔다: app/api/projects/[id]/reference/route.ts:48).
-        await api.uploadReference(p.id, refFiles, changes, isProgram ? autoRun : false, planResearch, (done, total, name) =>
-          setProgress(done < total ? `${done + 1}/${total} ${name}` : ""),
-        );
+        try {
+          await api.uploadReference(p.id, refFiles, isTemplate ? "" : changes, isProgram ? autoRun : false, planResearch, (done, total, name) =>
+            setProgress(done < total ? `${done + 1}/${total} ${name}` : ""),
+          );
+        } catch (e) {
+          // 반쯤 만든 프로젝트를 남기지 않는다 — 남기면 다시 누를 때 같은 프로젝트가 또 생겼다(2026-11-16 실패한 공문 프로젝트 3건)
+          await api.deleteProject(p.id).catch(() => undefined);
+          const name = e instanceof ApiError ? (e.body as { fileName?: string } | undefined)?.fileName : undefined;
+          setFailedRef(name ?? null);
+          setError(`${errorMessage(e)} — 그래서 프로젝트를 만들지 않았습니다.${name ? " 이 파일을 빼고 다시 만들거나, 다른 파일(한글·워드 원본)로 바꿔 올려 주세요." : " 다시 시도해 주세요."}`);
+          return;
+        }
+        // 양식 맞춰 쓰기는 단계가 하나뿐이다 — 올리자마자 시작한다(지시는 이미 받았다)
+        if (isTemplate) await api.runStage(p.id, "template");
       }
       onCreated(p);
     } catch (e) {
@@ -290,7 +336,7 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
           </Button>
           {!valid ? <span className="mr-2 self-center text-[11px] text-slate-500">입력 필요: {missing.join(", ")}</span> : null}
           <Button variant="primary" onClick={() => void submit()} disabled={!valid} loading={busy} title={valid ? undefined : `입력 필요: ${missing.join(", ")}`}>
-            {phase === "upload" ? (progress ? `자료 올리는 중 ${progress.split(" ")[0]}…` : "업로드·분석 중…") : (isProgram && refFile && autoRun) || (isCloseout && materials.length) ? "만들고 자동 실행" : "만들기"}
+            {phase === "upload" ? (progress ? `자료 올리는 중 ${progress.split(" ")[0]}…` : "업로드·분석 중…") : (isProgram && refFile && autoRun) || (isCloseout && materials.length) ? "만들고 자동 실행" : isTemplate ? "만들고 실행" : "만들기"}
           </Button>
         </>
       }
@@ -325,6 +371,8 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
                 ? "비우면 파일 이름을 제목으로 씁니다"
                 : isOfficial
                   ? "공문의 제목 칸에 그대로 들어갑니다"
+                  : isTemplate
+                    ? "프로젝트 목록과 내려받는 파일 이름에 쓰입니다"
                   : !isProgram
                     ? "표지에 나가는 유일한 글자입니다"
                     : undefined
@@ -333,7 +381,6 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
           <Input
             id="title"
             name="title"
-            placeholder={isCloseout ? "예) 2025년 서비스산업 투자유치협의체" : isOfficial ? "예) 경영평가 대응을 위한 2026년 사업 추진 현황 제출 요청" : isProgram ? "예) 2026년 안동시 수출기업 역량강화 지원사업" : "예) 2026년 주요업무보고"}
             value={form.title}
             onChange={(e) => set("title", e.target.value)}
             autoComplete="off"
@@ -341,20 +388,27 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
           />
         </Field>
         {kind === "report" && (
-          <Field label="보고 형태" id="reportForm" required hint={REPORT_FORM_HINT[reportForm]}>
-            <div className="flex flex-wrap gap-2">
-              {REPORT_FORMS.map((f) => (
+          <Field label="보고 형태" id="reportForm" required hint={REPORT_MODE_HINT[reportForm]}>
+            <div className="flex flex-wrap items-center gap-2">
+              {REPORT_MODES.map((m) => (
                 <label
-                  key={f}
+                  key={m}
                   className={`flex cursor-pointer items-center gap-1.5 rounded border px-3 py-1.5 text-xs ${
-                    reportForm === f ? "border-sky-500 bg-sky-50 text-sky-900" : "border-slate-300 text-slate-700 hover:bg-slate-50"
+                    reportForm === m ? "border-sky-500 bg-sky-50 text-sky-900" : "border-slate-300 text-slate-700 hover:bg-slate-50"
                   }`}
                 >
-                  <input type="radio" name="reportForm" className="h-3.5 w-3.5" checked={reportForm === f} onChange={() => setReportForm(f)} />
-                  <span className="font-semibold">{REPORT_FORM_LABEL[f]}</span>
+                  <input type="radio" name="reportForm" className="h-3.5 w-3.5" checked={reportForm === m} onChange={() => setReportForm(m)} />
+                  <span className="font-semibold">{REPORT_MODE_LABEL[m]}</span>
                 </label>
               ))}
             </div>
+            <p className="mt-1 text-[11px] text-slate-500">
+              가지고 있는 한글 양식 모양 그대로 써야 하면{" "}
+              <button type="button" className="text-sky-700 underline" onClick={() => set("kind", "template")}>
+                양식 맞춰 쓰기
+              </button>
+              로 만드세요 — 양식 모양은 두고 글자만 고칩니다.
+            </p>
           </Field>
         )}
         {isOfficial ? (
@@ -372,11 +426,10 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
               {recipientKind === "내부결재" ? (
                 <div className="self-end pb-2 text-[11px] text-slate-500">내부결재는 수신 대상 없이 &ldquo;내부결재&rdquo;로 찍힙니다.</div>
               ) : (
-                <Field label={RECIPIENT_KEY[recipientKind]} id="recipient" required hint={recipientKind === "수신자참조" ? "여럿이면 쉼표로 구분" : "예: 경상북도지사"}>
+                <Field label={RECIPIENT_KEY[recipientKind]} id="recipient" required hint={recipientKind === "수신자참조" ? "여럿이면 쉼표로 구분" : undefined}>
                   <Input
                     id="recipient"
                     name="recipient"
-                    placeholder={recipientKind === "수신자참조" ? "경영지원팀장, 마케팅팀장, 일자리종합지원팀장" : "경상북도지사"}
                     value={recipient}
                     onChange={(e) => setRecipient(e.target.value)}
                     autoComplete="off"
@@ -418,7 +471,6 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
                 id="body"
                 name="body"
                 rows={5}
-                placeholder="예) 경영평가 상시대응을 위해 각 팀의 2026년 사업 추진 현황을 매월 제출받으려 한다. 작성대상은 각 팀 전체 사업, 기준은 전월 말일 예산 집행액, 제출기한은 매월 5일까지."
                 value={form.topic}
                 onChange={(e) => set("topic", e.target.value)}
                 autoComplete="off"
@@ -443,8 +495,8 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
               </div>
             </Field>
             <div className={cn("grid grid-cols-[1fr_9rem_8rem] gap-4", funding === "자체" && "hidden")}>
-              <Field label="수신(위탁기관)" id="recipient" required hint="제출 공문의 수신 — 예: 경상북도지사(투자유치단장), 고령군수(투자유치과장)">
-                <Input id="recipient" name="recipient" placeholder="경상북도지사(투자유치단장)" value={recipient} onChange={(e) => setRecipient(e.target.value)} autoComplete="off" />
+              <Field label="수신(위탁기관)" id="recipient" required hint="제출 공문의 수신(위탁기관)">
+                <Input id="recipient" name="recipient" value={recipient} onChange={(e) => setRecipient(e.target.value)} autoComplete="off" />
               </Field>
               <Field label="전결" id="delegation" required>
                 <Select id="delegation" name="delegation" value={전결} onChange={(e) => setDelegation(e.target.value as DelegationLevel)}>
@@ -474,7 +526,6 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
                 id="topic"
                 name="topic"
                 rows={5}
-                placeholder="예) 사업기간 2025. 2.~12. / 투자유치 회의 3회(4. 7. 킥오프 21명, 5. 26. 소규모 8명, 9. 30. 전체회의 22명) / 물류분야 위원 1명 추가 위촉 / 잔액은 회의비·여비 실비 정산분"
                 value={form.topic}
                 onChange={(e) => set("topic", e.target.value)}
                 autoComplete="off"
@@ -484,7 +535,7 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
         ) : isProgram ? (
           <>
             <Field label="주제" id="topic" hint={refFile ? "비우면 기존 계획서와 바뀌는 내용으로 채웁니다" : "자유 서술 — 목적, 대상, 지원 내용, 예산 규모 등"} required={!refFile}>
-              <Textarea id="topic" name="topic" rows={5} placeholder="예) 안동시 소재 수출 유망 중소기업 20개사에 수출용 홍보물 제작·마케팅·디자인 개발을 기업당 최대 300만원 지원. 7월 공고, 8월 선정, 10월 말까지 지원." value={form.topic} onChange={(e) => set("topic", e.target.value)} autoComplete="off" />
+              <Textarea id="topic" name="topic" rows={5} value={form.topic} onChange={(e) => set("topic", e.target.value)} autoComplete="off" />
             </Field>
             {/* 지역 칸은 없앴다(2026-11-16) — 사업 대상 지역은 주제·계획서의 지원대상에 적혀 있다 */}
             <div className="grid grid-cols-2 gap-4">
@@ -492,6 +543,39 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
                 <Input id="organizer" name="organizer" value={form.organizer} onChange={(e) => set("organizer", e.target.value)} autoComplete="off" />
               </Field>
             </div>
+          </>
+        ) : isTemplate ? (
+          <>
+          <Field label="양식 쓰임" id="templateMode" required hint={templateMode ? TEMPLATE_MODE_HINT[templateMode] : "올린 양식을 어떻게 쓸지 고르세요"}>
+            <div className="flex gap-2">
+              {TEMPLATE_MODES.map((m) => (
+                <label
+                  key={m}
+                  className={`flex cursor-pointer items-center gap-1.5 rounded border px-3 py-1.5 text-xs ${
+                    templateMode === m ? "border-sky-500 bg-sky-50 text-sky-900" : "border-slate-300 text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  <input type="radio" name="templateMode" className="h-3.5 w-3.5" checked={templateMode === m} onChange={() => setTemplateMode(m)} />
+                  <span className="font-semibold">{m === "고쳐 쓰기" ? "고쳐 쓰기 (같은 문서 갱신)" : "새로 쓰기 (모양만 빌림)"}</span>
+                </label>
+              ))}
+            </div>
+          </Field>
+          <Field
+            label={templateMode === "새로 쓰기" ? "쓸 내용(지시)" : "고칠 내용(지시)"}
+            id="topic"
+            required
+            hint={templateMode === "새로 쓰기" ? "무엇을 어떤 자료로 정리할지 — 분량·구성은 자료에 맞추고, 양식에서는 모양만 따옵니다" : "무엇을 어떤 자료대로 고칠지 — 범위를 정하면 그 밖은 바꾸지 않고, 양식 모양은 그대로 둡니다"}
+          >
+            <Textarea
+              id="topic"
+              name="topic"
+              rows={5}
+              value={form.topic}
+              onChange={(e) => set("topic", e.target.value)}
+              autoComplete="off"
+            />
+          </Field>
           </>
         ) : (
           // 업무보고에는 지역·주관기관이 없다(표지에 나가는 글자는 제목뿐이다). 보고 내용도
@@ -501,7 +585,6 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
               id="topic"
               name="topic"
               rows={5}
-              placeholder="예) 경상북도지사 대상 2026년 주요업무보고. 일반현황(설립목적·연혁·조직)과 2025년도 추진성과, 2026년도 주요사업을 장으로 나눠 작성."
               value={form.topic}
               onChange={(e) => set("topic", e.target.value)}
               autoComplete="off"
@@ -584,10 +667,12 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
         {/* 공문·업무보고에도 파일을 붙인다 — 같은 업로드 경로를 쓰되 용도는 공문만 묻고(업무보고는 언제나
             근거자료다), 자동 실행은 걸지 않는다(둘 다 조사 단계가 없다). 정산·결과보고는 위의 자료함을 쓴다 */}
         <fieldset className={cn("rounded-md border border-slate-200 p-3", isCloseout && "hidden")}>
-          <legend className="px-1 text-xs font-semibold text-slate-600">{isProgram ? "기존 사업계획서로 시작 (선택)" : "관련 문서 첨부 (선택)"}</legend>
+          <legend className="px-1 text-xs font-semibold text-slate-600">{isProgram ? "기존 사업계획서로 시작 (선택)" : isTemplate ? "양식과 참고 문서 (필수)" : "관련 문서 첨부 (선택)"}</legend>
           <p className="mb-2 text-[11px] text-slate-500">
             {isOfficial
               ? "관련 문서를 올리면 그 내용을 읽고 공문을 씁니다. 주제 칸을 길게 적는 대신 파일로 대신할 수 있고, 여러 개를 올리면 모두 읽습니다."
+              : isTemplate
+                ? "첫 파일이 고쳐 쓸 양식입니다(한글 hwpx·hwp — 모양은 그대로 두고 글자만 바꿉니다). 나머지는 새 내용의 근거가 되는 참고 문서입니다(hwp·hwpx·pdf·docx·엑셀 xlsx·xls·csv — 월별 현황처럼 수치가 바뀌는 보고는 엑셀을 함께 올리세요)."
               : isProgram
                 ? "지난해 사업계획서(hwp·hwpx·pdf·docx)를 올리고 바뀌는 내용을 적으면, 그 계획서를 기준으로 조사 → 사업계획서 → 공고문 → 보도자료를 자동으로 만듭니다. 여러 개를 올리면 첫 파일을 기존 사업계획서로 보고 나머지는 참고 문서로 함께 읽습니다."
                 : "지난 보고서나 실적 자료를 올리면 그 내용을 읽고 업무보고를 씁니다(여러 개 가능). 지난 연도 표기는 이번 보고 기준으로 고쳐 씁니다."}
@@ -595,14 +680,14 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
           <div className="grid gap-3">
             <label className="flex cursor-pointer items-center gap-2 rounded border border-dashed border-slate-300 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50">
               <Upload className="h-4 w-4 text-slate-400" />
-              <span className="flex-1 truncate">{refFiles.length ? `파일 더 올리기 (${refFiles.length}개 골랐음)` : "파일 선택(여러 개 가능) — .hwp .hwpx .pdf .docx .md .txt"}</span>
+              <span className="flex-1 truncate">{refFiles.length ? `파일 더 올리기 (${refFiles.length}개 골랐음)` : "파일 선택(여러 개 가능) — .hwp .hwpx .pdf .docx .xlsx .xls .csv .md .txt"}</span>
               <input
                 id="referenceFile"
                 name="referenceFile"
                 type="file"
                 multiple
                 className="hidden"
-                accept=".hwp,.hwpx,.pdf,.docx,.md,.txt"
+                accept=".hwp,.hwpx,.pdf,.docx,.xlsx,.xls,.csv,.md,.txt"
                 onChange={(e) => {
                   const picked = Array.from(e.target.files ?? []);
                   // 같은 이름은 새로 고른 것으로 바꾸고, 나머지는 고른 순서대로 뒤에 쌓는다 — 다시 골라도 앞의 것이 사라지지 않는다
@@ -615,10 +700,15 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
               <ul className="grid gap-1 text-xs text-slate-700">
                 {refFiles.map((f, i) => (
                   <li key={f.name} className="flex items-center gap-2 rounded bg-slate-50 px-2 py-1">
-                    {isProgram ? (
-                      <span className={cn("shrink-0 rounded px-1 text-[10px] font-semibold", i === 0 ? "bg-sky-100 text-sky-800" : "bg-slate-200 text-slate-600")}>{i === 0 ? "기존 계획서" : "참고"}</span>
+                    {isProgram || isTemplate ? (
+                      <span className={cn("shrink-0 rounded px-1 text-[10px] font-semibold", i === 0 ? "bg-sky-100 text-sky-800" : "bg-slate-200 text-slate-600")}>{i === 0 ? (isTemplate ? "양식" : "기존 계획서") : "참고"}</span>
                     ) : null}
                     <span className="flex-1 truncate">{f.name}</span>
+                    {isTemplate && i > 0 && /\.(hwpx|hwp)$/i.test(f.name) ? (
+                      <button type="button" className="shrink-0 rounded px-1 text-[10px] text-sky-700 hover:bg-sky-50" onClick={() => setRefFiles((cur) => [f, ...cur.filter((c) => c !== f)])}>
+                        양식으로
+                      </button>
+                    ) : null}
                     <span className="text-slate-400">{Math.max(1, Math.round(f.size / 1024))} KB</span>
                     <button type="button" aria-label={`${f.name} 빼기`} className="rounded p-0.5 text-slate-400 hover:text-red-600" onClick={() => setRefFiles((cur) => cur.filter((c) => c !== f))}>
                       <Trash2 className="h-3.5 w-3.5" />
@@ -652,6 +742,7 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
                 ) : null}
                 {/* 업무보고는 용도를 묻지 않으므로 이름도 기본 용도의 것을 쓴다 — 이 label 은
                     프롬프트의 줄 이름이자 base-plan.md 의 절 제목이다(lib/contracts.ts 가 단일 출처). */}
+                {isTemplate ? null : (
                 <Field
                   label={isProgram ? "이번에 바뀌는 내용" : REFERENCE_CHANGES_LABEL[isOfficial ? refRole : DEFAULT_REFERENCE_ROLE]}
                   id="changes"
@@ -659,8 +750,8 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
                     isOfficial
                       ? REFERENCE_ROLE_UI[refRole].hint
                       : isProgram
-                        ? "예) 2027년으로 연도 변경, 지원 규모 20개사 → 30개사, 기업당 한도 300만원 → 500만원, 접수 7월 → 8월"
-                        : "예) 2025년 추진성과와 조직 현황만 추려서 씀"
+                        ? "연도·기간·규모·금액·일정 등 달라지는 점"
+                        : "이 문서에서 무엇을 가져다 쓸지"
                   }
                 >
                   <Textarea
@@ -669,9 +760,9 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
                     rows={3}
                     value={changes}
                     onChange={(e) => setChanges(e.target.value)}
-                    placeholder={isProgram ? "연도·기간·규모·금액·담당 등 달라지는 점을 적어 주세요" : undefined}
                   />
                 </Field>
+                )}
                 {/* 자동 실행은 조사 → 보도자료 파이프라인의 것이다 — 공문·업무보고에는 그 단계가 없어 아예 그리지 않는다 */}
                 {isProgram ? (
                   <div className="flex flex-wrap gap-4 text-xs text-slate-700">
@@ -689,7 +780,24 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
             ) : null}
           </div>
         </fieldset>
-        {error ? <p className="rounded bg-red-50 p-2 text-xs text-red-700">{error}</p> : null}
+        {error ? (
+          <div className="rounded bg-red-50 p-2 text-xs text-red-700">
+            <p>{error}</p>
+            {failedRef && refFiles.some((f) => f.name === failedRef) ? (
+              <button
+                type="button"
+                className="mt-1 rounded border border-red-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-red-700 hover:bg-red-100"
+                onClick={() => {
+                  setRefFiles((cur) => cur.filter((f) => f.name !== failedRef));
+                  setFailedRef(null);
+                  setError(null);
+                }}
+              >
+                「{failedRef}」 빼기
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </Dialog>
   );
