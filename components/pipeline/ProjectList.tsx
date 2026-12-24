@@ -12,8 +12,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input, Select, Textarea } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { FormPicker } from "@/components/pipeline/FormPicker";
 import { KIND_LABEL, PROJECT_KINDS, type ProjectKind } from "@/lib/kinds";
-import { contactDefaults, PREF_PLAN_RESEARCH, saveContactPref, useBoolPref, useContactPref, writePref } from "@/lib/client/prefs";
+import { contactDefaults, PREF_PLAN_RESEARCH, rememberForm, saveContactPref, useBoolPref, useContactPref, writePref } from "@/lib/client/prefs";
 
 /** 종류별 한 줄 설명 — 라디오 옆에 그대로 보인다 */
 /**
@@ -129,6 +130,8 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
   const [reportForm, setReportForm] = useState<ReportMode>("간략");
   const [funding, setFunding] = useState<FundingType>("수탁");
   const [templateMode, setTemplateMode] = useState<TemplateMode | null>(null);
+  // 양식함에서 고른 양식 — 파일은 올린 파일과 똑같이 refFiles 맨 앞에 놓고, 무엇을 골랐는지만 따로 기억한다
+  const [pickedForm, setPickedForm] = useState<{ id: string; file: File } | null>(null);
   const planResearch = useBoolPref(PREF_PLAN_RESEARCH, false);
   const [phase, setPhase] = useState<"" | "create" | "upload">("");
   // 정산·결과보고 자료(여러 개) — 사업계획서·집행 집계표·통장거래내역·실적 메모
@@ -311,7 +314,10 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
           return;
         }
         // 양식 맞춰 쓰기는 단계가 하나뿐이다 — 올리자마자 시작한다(지시는 이미 받았다)
-        if (isTemplate) await api.runStage(p.id, "template");
+        if (isTemplate) {
+          if (pickedForm && refFile === pickedForm.file) rememberForm(pickedForm.id);
+          await api.runStage(p.id, "template");
+        }
       }
       onCreated(p);
     } catch (e) {
@@ -403,13 +409,22 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
               ))}
             </div>
             <p className="mt-1 text-[11px] text-slate-500">
-              가지고 있는 한글 양식 모양 그대로 써야 하면{" "}
+              부서에서 쓰는 한글 양식 모양 그대로 써야 하면{" "}
               <button type="button" className="text-sky-700 underline" onClick={() => set("kind", "template")}>
                 양식 맞춰 쓰기
               </button>
-              로 만드세요 — 양식 모양은 두고 글자만 고칩니다.
+              로 만드세요 — 양식함에서 고르거나 가진 파일을 올립니다.
             </p>
           </Field>
+        )}
+        {(isProgram || isCloseout) && (
+          <p className="-mt-2 text-[11px] text-slate-500">
+            기관 표준 서식으로 만듭니다. 부서에서 쓰는 다른 양식으로 써야 하면{" "}
+            <button type="button" className="text-sky-700 underline" onClick={() => set("kind", "template")}>
+              양식 맞춰 쓰기
+            </button>
+            에서 양식을 고르세요.
+          </p>
         )}
         {isOfficial ? (
           <>
@@ -591,7 +606,8 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
             />
           </Field>
         )}
-        <fieldset className="rounded-md border border-slate-200 p-3">
+        {/* 양식 맞춰 쓰기에서는 양식 고르기가 먼저다 — 대개 이미 채워져 있는 연락처를 그 아래로 내린다 */}
+        <fieldset className={cn("rounded-md border border-slate-200 p-3", isTemplate && "order-last")}>
           <legend className="px-1 text-xs font-semibold text-slate-600">{isOfficial ? "처리과·담당 연락처" : "담당 연락처"}</legend>
           {isOfficial ? <p className="mb-2 text-[11px] text-slate-500">부서명은 공문의 처리과가 되고(결재라인·발신명의가 여기서 정해집니다), 전화·전송(팩스)·이메일·우편번호·우편주소·홈페이지는 결문 연락처에 그대로 찍힙니다. 비우면 그 칸도 빕니다.</p> : null}
           <div className="grid grid-cols-2 gap-3">
@@ -672,12 +688,26 @@ function NewProjectDialog({ latest, onClose, onCreated }: { latest: ProjectDTO |
             {isOfficial
               ? "관련 문서를 올리면 그 내용을 읽고 공문을 씁니다. 주제 칸을 길게 적는 대신 파일로 대신할 수 있고, 여러 개를 올리면 모두 읽습니다."
               : isTemplate
-                ? "첫 파일이 고쳐 쓸 양식입니다(한글 hwpx·hwp — 모양은 그대로 두고 글자만 바꿉니다). 나머지는 새 내용의 근거가 되는 참고 문서입니다(hwp·hwpx·pdf·docx·엑셀 xlsx·xls·csv — 월별 현황처럼 수치가 바뀌는 보고는 엑셀을 함께 올리세요)."
+                ? "양식함에서 고르거나 가진 파일을 올리세요. 첫 파일이 양식입니다(한글 hwpx·hwp — 모양은 그대로 두고 글자만 바꿉니다). 나머지는 새 내용의 근거가 되는 참고 문서입니다(hwp·hwpx·pdf·docx·엑셀 xlsx·xls·csv — 월별 현황처럼 수치가 바뀌는 보고는 엑셀을 함께 올리세요)."
               : isProgram
                 ? "지난해 사업계획서(hwp·hwpx·pdf·docx)를 올리고 바뀌는 내용을 적으면, 그 계획서를 기준으로 조사 → 사업계획서 → 공고문 → 보도자료를 자동으로 만듭니다. 여러 개를 올리면 첫 파일을 기존 사업계획서로 보고 나머지는 참고 문서로 함께 읽습니다."
                 : "지난 보고서나 실적 자료를 올리면 그 내용을 읽고 업무보고를 씁니다(여러 개 가능). 지난 연도 표기는 이번 보고 기준으로 고쳐 씁니다."}
           </p>
           <div className="grid gap-3">
+            {isTemplate ? (
+              <FormPicker
+                current={refFile}
+                pickedId={pickedForm && refFile === pickedForm.file ? pickedForm.id : null}
+                onPick={(id, file) => {
+                  // 앞서 고른 양식은 새 양식으로 바꾸고, 직접 올린 파일은 참고 문서로 남긴다
+                  setRefFiles((cur) => [file, ...cur.filter((c) => c !== pickedForm?.file && c.name !== file.name)]);
+                  setPickedForm({ id, file });
+                  // 양식함에서 고른 것은 대개 다른 사업의 문서라 모양만 빌린다 — 이미 고른 쓰임은 바꾸지 않는다
+                  setTemplateMode((m) => m ?? "새로 쓰기");
+                }}
+                onAdded={(id, file) => setPickedForm({ id, file })}
+              />
+            ) : null}
             <label className="flex cursor-pointer items-center gap-2 rounded border border-dashed border-slate-300 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50">
               <Upload className="h-4 w-4 text-slate-400" />
               <span className="flex-1 truncate">{refFiles.length ? `파일 더 올리기 (${refFiles.length}개 골랐음)` : "파일 선택(여러 개 가능) — .hwp .hwpx .pdf .docx .xlsx .xls .csv .md .txt"}</span>

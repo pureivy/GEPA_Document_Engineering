@@ -173,3 +173,19 @@ export function contactDefaults(latest: Partial<Record<keyof ContactDefaults, st
   for (const k of [...CONTACT_KEYS, "홈페이지"] as const) out[k] = latest[k] ?? "";
   return out;
 }
+
+// ---- 양식함 ------------------------------------------------------------------------------
+
+/** 이 사람이 최근에 쓴 양식(id, 최근 것 먼저) — 사람마다 쓰는 양식이 달라 목록 맨 위에 올려 준다 */
+export const PREF_RECENT_FORMS = "gepa.recentForms";
+const RECENT_FORMS_MAX = 8;
+const NO_FORMS: string[] = [];
+const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+
+export function useRecentForms(): string[] {
+  return useJsonPref(PREF_RECENT_FORMS, NO_FORMS, isStringArray);
+}
+export function rememberForm(id: string): void {
+  const cur = readJsonPref(PREF_RECENT_FORMS, NO_FORMS, isStringArray);
+  writeJsonPref(PREF_RECENT_FORMS, [id, ...cur.filter((x) => x !== id)].slice(0, RECENT_FORMS_MAX));
+}
