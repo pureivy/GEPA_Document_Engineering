@@ -235,6 +235,23 @@ export type FundingType = (typeof FUNDING_TYPES)[number];
 export const TEMPLATE_MODES = ["고쳐 쓰기", "새로 쓰기"] as const;
 export type TemplateMode = (typeof TEMPLATE_MODES)[number];
 
+/** 양식함의 양식 한 장(GET /api/forms) — lib/forms/library.ts */
+export interface FormCardDTO {
+  /** 양식함 폴더 기준 상대 경로(/ 구분) */
+  id: string;
+  fileName: string;
+  name: string;
+  /** 양식함의 폴더 이름 */
+  category: string;
+  size: number;
+  /** 쪽수 — 그려 보지 못했으면 null */
+  pages: number | null;
+  /** 장·절 줄 — 짜임을 보고 고르게 한다 */
+  outline: string[];
+  /** 읽지 못한 파일이면 까닭 — 목록에는 보이되 고를 수 없다 */
+  error: string | null;
+}
+
 /**
  * 업무보고 형태의 저장값. 화면은 「원페이지(간략) / 세부(여러 쪽) / 자동」이다(2026-11-18 두 갈래, 2026-12-02 세부 더함 —
  * 내부 세부 계획이 책자로 나가 30쪽이 됐다). 원페이지 = `간략`, 세부 = `세부`, 자동 = `자동`

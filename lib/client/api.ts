@@ -3,7 +3,7 @@
  * Pure `fetch`; no server imports (this file is bundled into the client).
  */
 import type { DocModel } from "@/lib/docmodel/schema";
-import type { ExportReportDTO, FundingType, ProjectDTO, RunDTO, Stage, TemplateMode } from "@/lib/contracts";
+import type { ExportReportDTO, FormCardDTO, FundingType, ProjectDTO, RunDTO, Stage, TemplateMode } from "@/lib/contracts";
 import type { ProjectKind } from "@/lib/kinds";
 
 export class ApiError extends Error {
@@ -132,6 +132,36 @@ export const api = {
     onProgress?.(list.length, list.length, "");
     return last!;
   },
+  /** 양식함 — 목록에서 고른 양식은 File 로 받아, 직접 올린 파일과 똑같이 uploadReference 로 보낸다 */
+  listForms: () => request<{ forms: FormCardDTO[] }>("/api/forms").then((r) => r.forms),
+  formPreviewUrl: (id: string) => `/api/forms/file?id=${encodeURIComponent(id)}&preview=1`,
+  fetchForm: async (card: FormCardDTO): Promise<File> => {
+    let res: Response;
+    try {
+      res = await fetch(`/api/forms/file?id=${encodeURIComponent(card.id)}`);
+    } catch (e) {
+      throw new ApiError(0, `${card.fileName}: 서버에 연결할 수 없습니다(${errorMessage(e)})`);
+    }
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new ApiError(res.status, body.error ?? `${card.fileName}: ${res.status} ${res.statusText}`);
+    }
+    return new File([await res.blob()], card.fileName);
+  },
+  addForm: async (file: File): Promise<string> => {
+    const fd = new FormData();
+    fd.append("file", file);
+    let res: Response;
+    try {
+      res = await fetch("/api/forms", { method: "POST", body: fd, headers: { Accept: "application/json" } });
+    } catch (e) {
+      throw new ApiError(0, `${file.name}: 서버에 연결할 수 없습니다(${errorMessage(e)})`);
+    }
+    const body = (await res.json().catch(() => ({}))) as { error?: string; id?: string };
+    if (!res.ok || !body.id) throw new ApiError(res.status, body.error ?? `${file.name}: ${res.status} ${res.statusText}`);
+    return body.id;
+  },
+  removeForm: (id: string) => request<{ removed: string }>(`/api/forms?id=${encodeURIComponent(id)}`, { method: "DELETE" }),
   /**
    * 정산·결과보고 자료(여러 파일) — **한 파일씩** 올린다. 30개·180MB 를 한 요청에 담으면 서버가 전부를
    * 메모리에 올린 채 PDF 텍스트 추출을 몇 분씩 하다 요청 시간 제한에 걸린다(실사용 2026-10-02). 한 장씩이면
